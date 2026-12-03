@@ -92,6 +92,42 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidNetworkPost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'senderType', 'postKind', 'category', 'title', 'description', 'radiusKm', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'senderType', 'groupName', 'postKind', 'category', 'title', 'description', 'regionLabel', 'latitude', 'longitude', 'radiusKm', 'contactChannel', 'externalLink', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.senderType is string && data.senderType in ['grupo_empresarial', 'pessoa_proxima']
+        && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 100))
+        && data.postKind is string && data.postKind in ['oferta', 'demanda', 'grupo', 'utilidade']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 800
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.radiusKm is number && data.radiusKm >= 1 && data.radiusKm <= 50
+        && (!('contactChannel' in data) || (data.contactChannel is string && data.contactChannel.size() <= 80))
+        && (!('externalLink' in data) || (data.externalLink is string && data.externalLink.size() <= 300 && data.externalLink.matches('^https://.*')))
+        && data.visibility is string && data.visibility == 'rede_regional'
+        && data.status is string && data.status in ['ativo', 'encerrado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNetworkReply(data, postId) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorName', 'senderType', 'message', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'authorId', 'authorName', 'senderType', 'message', 'contactHint', 'visibility', 'createdAt'])
+        && data.postId is string && data.postId == postId && isValidId(data.postId)
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.senderType is string && data.senderType in ['grupo_empresarial', 'pessoa_proxima']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('contactHint' in data) || (data.contactHint is string && data.contactHint.size() <= 80))
+        && data.visibility is string && data.visibility == 'rede_regional'
+        && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow create: if isOwner(userId)
@@ -167,6 +203,59 @@ service cloud.firestore {
             && incoming().createdAt == request.time;
           allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
         }
+      }
+    }
+
+    match /network_posts/{postId} {
+      allow get: if isSignedIn()
+        && isValidId(postId)
+        && (resource.data.visibility == 'rede_regional' || resource.data.authorId == request.auth.uid);
+      allow list: if isSignedIn()
+        && ((resource.data.visibility == 'rede_regional' && resource.data.status == 'ativo')
+            || resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(postId)
+        && isValidNetworkPost(incoming())
+        && incoming().status == 'ativo'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(postId)
+        && isValidNetworkPost(incoming())
+        && existing().authorId == request.auth.uid
+        && existing().status == 'ativo'
+        && incoming().authorId == existing().authorId
+        && incoming().senderType == existing().senderType
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'regionLabel', 'contactChannel', 'externalLink', 'radiusKm', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(postId)
+        && resource.data.authorId == request.auth.uid;
+
+      match /replies/{replyId} {
+        allow get: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && resource.data.visibility == 'rede_regional';
+        allow list: if isSignedIn()
+          && resource.data.visibility == 'rede_regional'
+          && resource.data.postId == postId;
+        allow create: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && isValidNetworkReply(incoming(), postId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/network_posts/$(postId)).data.status == 'ativo'
+          && get(/databases/$(database)/documents/network_posts/$(postId)).data.visibility == 'rede_regional';
+        allow delete: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && resource.data.authorId == request.auth.uid;
       }
     }
   }

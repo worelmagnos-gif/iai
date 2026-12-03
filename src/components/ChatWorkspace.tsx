@@ -17,6 +17,7 @@ import {
   MapPin,
   Phone,
   Pill,
+  Radio,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -51,6 +52,8 @@ interface ChatWorkspaceProps {
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onSaveLinkToHub: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onOpenContactsHub: () => void;
+  onOpenGpsMap?: () => void;
+  onOpenNetworkLaunch?: () => void;
 }
 
 const QUICK_SERVICE_CATEGORIES = [
@@ -337,6 +340,8 @@ export function ChatWorkspace({
   onUpdatePersona,
   onSaveLinkToHub,
   onOpenContactsHub,
+  onOpenGpsMap,
+  onOpenNetworkLaunch,
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -673,6 +678,28 @@ export function ChatWorkspace({
                 >
                   <Crosshair className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                   <span>{isLocating ? 'Obtendo GPS...' : 'Usar meu GPS'}</span>
+                </button>
+              )}
+
+              {onOpenGpsMap && (
+                <button
+                  type="button"
+                  onClick={onOpenGpsMap}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap shrink-0"
+                >
+                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Mapa GPS 20 km</span>
+                </button>
+              )}
+
+              {onOpenNetworkLaunch && (
+                <button
+                  type="button"
+                  onClick={onOpenNetworkLaunch}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+                >
+                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Lançar na Rede</span>
                 </button>
               )}
             </div>

@@ -7,7 +7,9 @@ import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ContactsHubPanel } from './components/ContactsHubPanel';
+import { NetworkFeedView, type NetworkComposerPrefill } from './components/NetworkFeedView';
 import { PersonaEditor } from './components/PersonaEditor';
+import { RegionalGpsMapView } from './components/RegionalGpsMapView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { auth } from './firebase';
@@ -29,6 +31,10 @@ import {
   type RemoteConversationMeta,
 } from './services/firestoreSyncService';
 import {
+  subscribeMyNetworkPosts,
+  subscribeRegionalNetworkPosts,
+} from './services/networkService';
+import {
   fetchUserPrivateDetails,
   fetchUserProfile,
   logoutUser,
@@ -39,6 +45,7 @@ import type {
   ChatMessage,
   ContactHubEntry,
   Conversation,
+  NetworkPost,
   PersonaConfig,
   SavedIaSummary,
   UserCoordinates,
@@ -176,6 +183,18 @@ export default function App() {
   const [userLocation, setUserLocation] = useState<UserCoordinates | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  const [regionalNetworkPosts, setRegionalNetworkPosts] = useState<NetworkPost[]>([]);
+  const [myNetworkPosts, setMyNetworkPosts] = useState<NetworkPost[]>([]);
+  const [networkPrefill, setNetworkPrefill] = useState<NetworkComposerPrefill | null>(null);
+  const [focusedNetworkPost, setFocusedNetworkPost] = useState<NetworkPost | null>(null);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   if (fatalError) {
     throw fatalError;
@@ -228,6 +247,8 @@ export default function App() {
         setRemoteMessagesByConv({});
         setRemoteContacts([]);
         setTransientErrorsByConv({});
+        setRegionalNetworkPosts([]);
+        setMyNetworkPosts([]);
         return;
       }
 
@@ -289,9 +310,22 @@ export default function App() {
       (err) => setFatalError(err)
     );
 
+    const unsubRegionalNetwork = subscribeRegionalNetworkPosts(
+      (posts) => setRegionalNetworkPosts(posts),
+      (err) => setFatalError(err)
+    );
+
+    const unsubMyNetwork = subscribeMyNetworkPosts(
+      authUser.uid,
+      (posts) => setMyNetworkPosts(posts),
+      (err) => setFatalError(err)
+    );
+
     return () => {
       unsubContacts();
       unsubConvs();
+      unsubRegionalNetwork();
+      unsubMyNetwork();
     };
   }, [authUser]);
 
@@ -416,6 +450,11 @@ export default function App() {
 
   const handleClearLocation = useCallback(() => {
     setUserLocation(null);
+    setLocationError(null);
+  }, []);
+
+  const handleUpdateCoordinates = useCallback((coords: UserCoordinates) => {
+    setUserLocation(coords);
     setLocationError(null);
   }, []);
 
@@ -857,6 +896,22 @@ export default function App() {
 
   return (
     <>
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {!isAppUnlocked || isReconfiguringLock ? (
         <AppLockGate
           existingConfig={lockConfig}
@@ -905,9 +960,11 @@ export default function App() {
               {(
                 [
                   { id: 'chat', label: 'Conversa' },
+                  { id: 'network', label: 'Rede' },
+                  { id: 'gps', label: 'GPS 20 km' },
                   { id: 'activities', label: 'Atividades' },
-                  { id: 'business', label: 'Empresas e Serviços' },
-                  { id: 'persona', label: 'Roteiro e Persona' },
+                  { id: 'business', label: 'Empresas' },
+                  { id: 'persona', label: 'Persona' },
                   { id: 'settings', label: 'Configurações' },
                 ] as const
               ).map((tab) => {
@@ -999,6 +1056,47 @@ export default function App() {
                     onUpdatePersona={setPersona}
                     onSaveLinkToHub={handleAddContact}
                     onOpenContactsHub={() => setHubOpen(true)}
+                    onOpenGpsMap={() => setActiveTab('gps')}
+                    onOpenNetworkLaunch={() => setActiveTab('network')}
+                  />
+                )}
+                {activeTab === 'network' && (
+                  <NetworkFeedView
+                    authUser={authUser}
+                    userProfile={userProfile}
+                    personaUserName={persona.userName}
+                    referenceRegion={persona.referenceRegion}
+                    userLocation={userLocation}
+                    isLocating={isLocating}
+                    locationError={locationError}
+                    regionalPosts={regionalNetworkPosts}
+                    myPosts={myNetworkPosts}
+                    prefill={networkPrefill}
+                    onClearPrefill={() => setNetworkPrefill(null)}
+                    onRequestLocation={handleRequestLocation}
+                    onOpenAuthModal={handleOpenAuthModal}
+                    onAddContact={handleAddContact}
+                    onAskInChat={handleTestPromptInChat}
+                    onOpenOnGpsMap={(post) => {
+                      setFocusedNetworkPost(post);
+                      setActiveTab('gps');
+                    }}
+                  />
+                )}
+                {activeTab === 'gps' && (
+                  <RegionalGpsMapView
+                    userLocation={userLocation}
+                    referenceRegion={persona.referenceRegion}
+                    isLocating={isLocating}
+                    locationError={locationError}
+                    networkPosts={regionalNetworkPosts}
+                    focusedNetworkPost={focusedNetworkPost}
+                    onClearFocusedNetworkPost={() => setFocusedNetworkPost(null)}
+                    onOpenNetworkLaunch={() => setActiveTab('network')}
+                    onRequestLocation={handleRequestLocation}
+                    onUpdateCoordinates={handleUpdateCoordinates}
+                    onAddContact={handleAddContact}
+                    onAskInChat={handleTestPromptInChat}
                   />
                 )}
                 {activeTab === 'activities' && (
@@ -1011,6 +1109,10 @@ export default function App() {
                     onAddContact={handleAddContact}
                     onDeleteContact={handleDeleteContact}
                     onLaunchBusinessChatbot={handleLaunchBusinessChatbot}
+                    onLaunchToNetwork={(prefill) => {
+                      setNetworkPrefill(prefill);
+                      setActiveTab('network');
+                    }}
                   />
                 )}
                 {activeTab === 'persona' && (

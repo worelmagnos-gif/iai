@@ -215,6 +215,154 @@
         }
       },
       "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "NetworkPost": {
+      "title": "NetworkPost",
+      "description": "Public regional network broadcast published by a business group or nearby person.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderType": {
+          "type": "string",
+          "enum": ["grupo_empresarial", "pessoa_proxima"]
+        },
+        "groupName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "postKind": {
+          "type": "string",
+          "enum": ["oferta", "demanda", "grupo", "utilidade"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 800
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "radiusKm": {
+          "type": "number"
+        },
+        "contactChannel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "externalLink": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https://.*"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["rede_regional"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "encerrado"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "senderType",
+        "postKind",
+        "category",
+        "title",
+        "description",
+        "radiusKm",
+        "visibility",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NetworkReply": {
+      "title": "NetworkReply",
+      "description": "Reply or connection message on a regional network post.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderType": {
+          "type": "string",
+          "enum": ["grupo_empresarial", "pessoa_proxima"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "contactHint": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["rede_regional"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "postId",
+        "authorId",
+        "authorName",
+        "senderType",
+        "message",
+        "visibility",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -237,6 +385,14 @@
     "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ConversationMessage" },
       "description": "Messages belonging to a user-owned conversation."
+    },
+    "/network_posts/{postId}": {
+      "schema": { "$ref": "#/entities/NetworkPost" },
+      "description": "Shared regional network broadcasts launched by business groups and nearby people."
+    },
+    "/network_posts/{postId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/NetworkReply" },
+      "description": "Public replies and connection requests on a regional network broadcast."
     }
   }
 }

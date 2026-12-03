@@ -5,11 +5,13 @@ import {
   MessageSquare,
   Phone,
   Plus,
+  Radio,
   Search,
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ContactHubEntry, EntityIntent, SearchScale } from '../types';
+import type { NetworkComposerPrefill } from './NetworkFeedView';
 
 interface BusinessHubViewProps {
   contacts: ContactHubEntry[];
@@ -17,6 +19,7 @@ interface BusinessHubViewProps {
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onDeleteContact: (id: string) => void;
   onLaunchBusinessChatbot: (prompt: string, preferWebSearch?: boolean) => void;
+  onLaunchToNetwork?: (prefill: NetworkComposerPrefill) => void;
 }
 
 const BUSINESS_CATEGORIES = [
@@ -36,6 +39,7 @@ export function BusinessHubView({
   onAddContact,
   onDeleteContact,
   onLaunchBusinessChatbot,
+  onLaunchToNetwork,
 }: BusinessHubViewProps) {
   const [matchQuery, setMatchQuery] = useState('');
   const [matchRole, setMatchRole] = useState<'buscar_fornecedor' | 'oferecer_servico'>(
@@ -112,14 +116,34 @@ export function BusinessHubView({
               Auxílio para empresários e pessoas encontrarem produtos, serviços específicos e contato direto com entidades.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowRegister((prev) => !prev)}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            <span>{showRegister ? 'Cancelar Cadastro' : 'Cadastrar Entidade ou Demanda'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onLaunchToNetwork && (
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchToNetwork({
+                    senderType: 'grupo_empresarial',
+                    postKind: 'oferta',
+                    category: 'Empresarial B2B',
+                    regionLabel: referenceRegion,
+                    openComposer: true,
+                  })
+                }
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              >
+                <Radio className="h-4 w-4" aria-hidden="true" />
+                <span>Lançar na Rede</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowRegister((prev) => !prev)}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>{showRegister ? 'Cancelar Cadastro' : 'Cadastrar Entidade ou Demanda'}</span>
+            </button>
+          </div>
         </div>
 
         <section className="rounded-xl border border-slate-200 bg-white p-5">
@@ -415,6 +439,38 @@ export function BusinessHubView({
                       <span>Abrir contato</span>
                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
+                  )}
+                  {onLaunchToNetwork && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLaunchToNetwork({
+                          senderType: 'grupo_empresarial',
+                          groupName: entry.name,
+                          postKind:
+                            entry.intent === 'demanda'
+                              ? 'demanda'
+                              : entry.intent === 'utilidade'
+                              ? 'utilidade'
+                              : 'oferta',
+                          category: entry.category,
+                          title: entry.name,
+                          description:
+                            entry.notes ||
+                            `${entry.name} (${entry.category}) disponível na rede regional.`,
+                          contactChannel: entry.phone,
+                          externalLink: entry.websiteOrMap?.startsWith('https://')
+                            ? entry.websiteOrMap
+                            : undefined,
+                          regionLabel: entry.region || referenceRegion,
+                          openComposer: true,
+                        })
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                    >
+                      <Radio className="h-3 w-3" aria-hidden="true" />
+                      <span>Lançar na Rede</span>
+                    </button>
                   )}
                   <button
                     type="button"

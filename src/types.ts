@@ -1,12 +1,52 @@
 export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
 
-export type WorkspaceTab = 'chat' | 'activities' | 'business' | 'persona' | 'settings';
+export type WorkspaceTab = 'chat' | 'network' | 'gps' | 'activities' | 'business' | 'persona' | 'settings';
 
 export type SearchScale = 'maior' | 'menor';
 
 export type EntityIntent = 'oferta' | 'demanda' | 'utilidade';
 
 export type AccountType = 'pessoa' | 'empresario';
+
+export type NetworkSenderType = 'grupo_empresarial' | 'pessoa_proxima';
+
+export type NetworkPostKind = 'oferta' | 'demanda' | 'grupo' | 'utilidade';
+
+export type NetworkPostStatus = 'ativo' | 'encerrado';
+
+export interface NetworkPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  senderType: NetworkSenderType;
+  groupName?: string;
+  postKind: NetworkPostKind;
+  category: string;
+  title: string;
+  description: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  radiusKm: number;
+  contactChannel?: string;
+  externalLink?: string;
+  visibility: 'rede_regional';
+  status: NetworkPostStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NetworkReply {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  senderType: NetworkSenderType;
+  message: string;
+  contactHint?: string;
+  visibility: 'rede_regional';
+  createdAt: string;
+}
 
 export interface UserProfile {
   uid: string;
