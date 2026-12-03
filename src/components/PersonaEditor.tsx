@@ -1,22 +1,30 @@
-import { Play, RotateCcw } from 'lucide-react';
+import { Fingerprint, KeyRound, Lock, Mail, Play, RotateCcw } from 'lucide-react';
 import { DEFAULT_PERSONA_CONFIG } from '../types';
-import type { ContactHubEntry, PersonaConfig } from '../types';
-import { buildSystemInstruction } from '../utils/promptBuilder';
+import type { PersonaConfig, UserPrivateDetails, UserProfile } from '../types';
 
 interface PersonaEditorProps {
   persona: PersonaConfig;
-  contacts: ContactHubEntry[];
+  userProfile?: UserProfile | null;
+  privateDetails?: UserPrivateDetails | null;
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onTestPromptInChat: (prompt: string) => void;
+  onReconfigureLock: () => void;
+  onLockApp: () => void;
+  onOpenEmailRecovery: () => void;
+  onOpenIaSwitcher: () => void;
 }
 
 export function PersonaEditor({
   persona,
-  contacts,
+  userProfile,
+  privateDetails,
   onUpdatePersona,
   onTestPromptInChat,
+  onReconfigureLock,
+  onLockApp,
+  onOpenEmailRecovery,
+  onOpenIaSwitcher,
 }: PersonaEditorProps) {
-  const compiledInstruction = buildSystemInstruction(persona, contacts);
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-8 sm:py-8">
@@ -259,18 +267,6 @@ export function PersonaEditor({
           <div className="space-y-5 lg:col-span-5">
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-900">
-                Instrução Compilada
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Texto exato enviado como instrução de sistema (inclui os contatos do Hub).
-              </p>
-              <pre className="mt-3 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
-                {compiledInstruction}
-              </pre>
-            </section>
-
-            <section className="rounded-xl border border-slate-200 bg-white p-5">
-              <h2 className="text-sm font-semibold text-slate-900">
                 Cenários de Teste Rápido
               </h2>
               <p className="mt-1 text-xs text-slate-500">
@@ -313,6 +309,68 @@ export function PersonaEditor({
                     <Play className="h-3.5 w-3.5 shrink-0 text-blue-700" aria-hidden="true" />
                   </button>
                 ))}
+              </div>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Credenciais desta IA, Padrão e E-mail
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                Cada IA possui seu próprio CPF, senha e padrão 3×3 (com digital quando disponível).
+              </p>
+
+              {userProfile ? (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1 tabular-nums">
+                  <div className="font-semibold text-slate-900">
+                    {userProfile.aiName || userProfile.fullName}
+                  </div>
+                  <div>CPF: {userProfile.cpfMasked}</div>
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                    <span className="truncate">
+                      {privateDetails?.connectedEmail || 'Sem e-mail conectado'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                  Sessão local ativa. Crie ou acesse uma IA com CPF para sincronizar senha, padrão e e-mail.
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={onOpenEmailRecovery}
+                  className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <KeyRound className="h-4 w-4" aria-hidden="true" />
+                  <span>Mudar senha e padrão via e-mail</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenIaSwitcher}
+                  className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <span>Criar ou alternar IA (CPF próprio)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onReconfigureLock}
+                  className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                  <span>Redefinir padrão e digital</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onLockApp}
+                  className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Bloquear app agora</span>
+                </button>
               </div>
             </section>
           </div>

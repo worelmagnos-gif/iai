@@ -2,8 +2,12 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -439,6 +443,198 @@ async function startServer() {
       }
 
       res.status(status).json({ error: friendlyMessage });
+    }
+  });
+
+  async function runGit(cwd: string, args: string[]) {
+    return execFileAsync('git', ['-c', `safe.directory=${cwd}`, ...args], { cwd });
+  }
+
+  app.get('/api/git/status', async (_req: Request, res: Response) => {
+    try {
+      const cwd = __dirname;
+      let initialized = true;
+      let branch = 'main';
+      let remoteUrl = '';
+      let files: Array<{ status: string; path: string }> = [];
+
+      try {
+        const { stdout: branchOut } = await runGit(cwd, [
+          'rev-parse',
+          '--abbrev-ref',
+          'HEAD',
+        ]);
+        branch = branchOut.trim() || 'main';
+      } catch {
+        try {
+          await runGit(cwd, ['rev-parse', '--git-dir']);
+        } catch {
+          initialized = false;
+        }
+      }
+
+      if (initialized) {
+        try {
+          const { stdout: remoteOut } = await runGit(cwd, [
+            'remote',
+            'get-url',
+            'origin',
+          ]);
+          remoteUrl = remoteOut.trim();
+        } catch {
+          remoteUrl = '';
+        }
+
+        try {
+          const { stdout: statusOut } = await runGit(cwd, ['status', '--short']);
+          files = statusOut
+            .split('\n')
+            .map((line) => line.trimEnd())
+            .filter(Boolean)
+            .map((line) => ({
+              status: line.slice(0, 2).trim() || '??',
+              path: line.slice(3).trim(),
+            }));
+        } catch {
+          files = [];
+        }
+      }
+
+      res.json({ initialized, branch, remoteUrl, files });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao consultar status do Git.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/git/remote', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      const cleanUrl = rawUrl.replace(/\/$/, '');
+      const githubRegex =
+        /^https:\/\/github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+?)(\.git)?$/;
+      if (!githubRegex.test(cleanUrl)) {
+        res.status(400).json({
+          error:
+            'Informe uma URL válida do GitHub (ex: https://github.com/usuario/repositorio).',
+        });
+        return;
+      }
+
+      const cwd = __dirname;
+      try {
+        await runGit(cwd, ['rev-parse', '--git-dir']);
+      } catch {
+        await runGit(cwd, ['init']);
+        await runGit(cwd, ['branch', '-M', 'main']);
+      }
+
+      try {
+        await runGit(cwd, ['remote', 'get-url', 'origin']);
+        await runGit(cwd, ['remote', 'set-url', 'origin', cleanUrl]);
+      } catch {
+        await runGit(cwd, ['remote', 'add', 'origin', cleanUrl]);
+      }
+
+      await runGit(cwd, ['add', '.']);
+
+      const { stdout: statusOut } = await runGit(cwd, ['status', '--short']);
+      const files = statusOut
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .filter(Boolean)
+        .map((line) => ({
+          status: line.slice(0, 2).trim() || '??',
+          path: line.slice(3).trim(),
+        }));
+
+      res.json({
+        initialized: true,
+        branch: 'main',
+        remoteUrl: cleanUrl,
+        files,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Erro ao configurar repositório Git.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/github/repo', async (req: Request, res: Response) => {
+    try {
+      const rawRepo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+      const match = rawRepo.match(
+        /^(?:https?:\/\/github\.com\/)?([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+?)(?:\.git|\/.*)?$/
+      );
+      if (!match) {
+        res.status(400).json({
+          error: 'Informe no formato usuario/repositorio ou URL do GitHub.',
+        });
+        return;
+      }
+      const [, owner, repo] = match;
+      const ghRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'iai-magnos-studio',
+        },
+      });
+      if (!ghRes.ok) {
+        if (ghRes.status === 404) {
+          res.status(404).json({
+            error:
+              'Repositório não encontrado ou privado no GitHub. Crie o repositório no GitHub ou verifique o nome.',
+          });
+          return;
+        }
+        res.status(ghRes.status).json({
+          error: `GitHub API retornou status ${ghRes.status}.`,
+        });
+        return;
+      }
+
+      const repoData = (await ghRes.json()) as Record<string, unknown>;
+      let rootFiles: Array<{ name: string; type: string; html_url: string }> = [];
+      try {
+        const contentsRes = await fetch(
+          `https://api.github.com/repos/${owner}/${repo}/contents`,
+          {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'iai-magnos-studio',
+            },
+          }
+        );
+        if (contentsRes.ok) {
+          const items = (await contentsRes.json()) as Array<Record<string, unknown>>;
+          if (Array.isArray(items)) {
+            rootFiles = items.slice(0, 15).map((item) => ({
+              name: String(item.name ?? ''),
+              type: String(item.type ?? 'file'),
+              html_url: String(item.html_url ?? ''),
+            }));
+          }
+        }
+      } catch {
+        // Repo may be empty
+      }
+
+      res.json({
+        fullName: repoData.full_name,
+        description: repoData.description,
+        htmlUrl: repoData.html_url,
+        defaultBranch: repoData.default_branch,
+        private: repoData.private,
+        stars: repoData.stargazers_count,
+        forks: repoData.forks_count,
+        updatedAt: repoData.updated_at,
+        rootFiles,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Erro ao consultar GitHub API.';
+      res.status(500).json({ error: msg });
     }
   });
 

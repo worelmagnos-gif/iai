@@ -1,10 +1,43 @@
 export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
 
-export type WorkspaceTab = 'chat' | 'business' | 'persona' | 'host';
+export type WorkspaceTab = 'chat' | 'business' | 'persona' | 'settings';
 
 export type SearchScale = 'maior' | 'menor';
 
 export type EntityIntent = 'oferta' | 'demanda' | 'utilidade';
+
+export type AccountType = 'pessoa' | 'empresario';
+
+export interface UserProfile {
+  uid: string;
+  fullName: string;
+  aiName?: string;
+  cpfMasked: string;
+  accountType: AccountType;
+  role: 'user';
+  region?: string;
+}
+
+export interface UserPrivateDetails {
+  connectedEmail?: string;
+  emailVerifiedLinked?: boolean;
+  recoveryPhone?: string;
+  phoneVerifiedLinked?: boolean;
+  connectedGithub?: string;
+  githubVerifiedLinked?: boolean;
+  patternHash?: string;
+  patternSalt?: string;
+  digitalMethod?: 'webauthn' | 'pattern_only' | 'touch_hold';
+  credentialId?: string;
+}
+
+export interface SavedIaSummary {
+  uid: string;
+  aiName: string;
+  fullName: string;
+  cpfMasked: string;
+  connectedEmail?: string;
+}
 
 export interface ToolSettings {
   googleMaps: boolean;
@@ -174,8 +207,7 @@ export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   clarificationPhrase: 'É claro que posso lhe informar. Porém, de que forma isso seria útil para você?',
   localServicesEnabled: true,
   businessMatchingEnabled: true,
-  additionalInstruction:
-    'Você é a IAI Magnos (Inteligência Artificial Internacional). Comunique-se em português do Brasil com clareza, precisão e cordialidade.',
+  additionalInstruction: 'Sou seu auxílio na língua portuguesa brasileira.',
   thinkingLevel: 'high',
   tools: {
     googleMaps: true,

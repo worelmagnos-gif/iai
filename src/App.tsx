@@ -1,18 +1,48 @@
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Menu, Plus, Users, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppLockGate } from './components/AppLockGate';
+import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ContactsHubPanel } from './components/ContactsHubPanel';
-import { HostGitHubView } from './components/HostGitHubView';
 import { PersonaEditor } from './components/PersonaEditor';
+import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import { auth } from './firebase';
+import {
+  loadAccessLockConfig,
+  loadSavedIaList,
+  type AccessLockConfig,
+} from './services/accessLockService';
+import {
+  ensureConversationExists,
+  removeConversationRecord,
+  removeUserContact,
+  saveConversationMessage,
+  saveUserContact,
+  subscribeConversationMessages,
+  subscribeUserContacts,
+  subscribeUserConversations,
+  updateConversationRecord,
+  type RemoteConversationMeta,
+} from './services/firestoreSyncService';
+import {
+  fetchUserPrivateDetails,
+  fetchUserProfile,
+  logoutUser,
+  syncLocalIaLockCache,
+} from './services/userService';
 import { DEFAULT_PERSONA_CONFIG, DEFAULT_SYSTEM_CONTACTS } from './types';
 import type {
   ChatMessage,
   ContactHubEntry,
   Conversation,
   PersonaConfig,
+  SavedIaSummary,
   UserCoordinates,
+  UserPrivateDetails,
+  UserProfile,
   WorkspaceTab,
 } from './types';
 import { buildSystemInstruction } from './utils/promptBuilder';
@@ -47,14 +77,23 @@ function loadInitialConversations(): Conversation[] {
   return [createEmptyConversation()];
 }
 
+const PREVIOUS_DEFAULT_INSTRUCTION =
+  'Você é a IAI Magnos (Inteligência Artificial Internacional). Comunique-se em português do Brasil com clareza, precisão e cordialidade.';
+
 function loadInitialPersona(): PersonaConfig {
   try {
     const raw = localStorage.getItem(STORAGE_PERSONA_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersonaConfig>;
+      const migratedInstruction =
+        !parsed.additionalInstruction ||
+        parsed.additionalInstruction === PREVIOUS_DEFAULT_INSTRUCTION
+          ? DEFAULT_PERSONA_CONFIG.additionalInstruction
+          : parsed.additionalInstruction;
       return {
         ...DEFAULT_PERSONA_CONFIG,
         ...parsed,
+        additionalInstruction: migratedInstruction,
         tools: {
           ...DEFAULT_PERSONA_CONFIG.tools,
           ...(parsed.tools ?? {}),
@@ -83,10 +122,51 @@ function loadInitialContacts(): ContactHubEntry[] {
 }
 
 export default function App() {
-  const [conversations, setConversations] = useState<Conversation[]>(loadInitialConversations);
-  const [activeId, setActiveId] = useState<string>(() => conversations[0]?.id ?? '');
+  const [localConversations, setLocalConversations] =
+    useState<Conversation[]>(loadInitialConversations);
+  const [localContacts, setLocalContacts] = useState<ContactHubEntry[]>(loadInitialContacts);
   const [persona, setPersona] = useState<PersonaConfig>(loadInitialPersona);
-  const [contacts, setContacts] = useState<ContactHubEntry[]>(loadInitialContacts);
+
+  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [privateDetails, setPrivateDetails] = useState<UserPrivateDetails | null>(null);
+  const [pendingGoogleUser, setPendingGoogleUser] = useState<FirebaseUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('register');
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const [remoteConvs, setRemoteConvs] = useState<RemoteConversationMeta[]>([]);
+  const [draftConvs, setDraftConvs] = useState<Conversation[]>([]);
+  const [remoteMessagesByConv, setRemoteMessagesByConv] = useState<Record<string, ChatMessage[]>>(
+    {}
+  );
+  const [remoteContacts, setRemoteContacts] = useState<ContactHubEntry[]>([]);
+
+  const messageExtrasRef = useRef<
+    Map<
+      string,
+      {
+        steps?: ChatMessage['steps'];
+        groundingLinks?: ChatMessage['groundingLinks'];
+        usage?: ChatMessage['usage'];
+      }
+    >
+  >(new Map());
+  const [transientErrorsByConv, setTransientErrorsByConv] = useState<
+    Record<string, ChatMessage[]>
+  >({});
+
+  const [savedIaList, setSavedIaList] = useState<SavedIaSummary[]>(loadSavedIaList);
+  const [lockScopeKey, setLockScopeKey] = useState<string>(
+    () => loadSavedIaList()[0]?.uid || 'local'
+  );
+  const [lockConfig, setLockConfig] = useState<AccessLockConfig | null>(() =>
+    loadAccessLockConfig(loadSavedIaList()[0]?.uid || 'local')
+  );
+  const [isAppUnlocked, setIsAppUnlocked] = useState(false);
+  const [isReconfiguringLock, setIsReconfiguringLock] = useState(false);
+
+  const [activeId, setActiveId] = useState<string>(() => localConversations[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
   const [isLoading, setIsLoading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -96,13 +176,17 @@ export default function App() {
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
+  if (fatalError) {
+    throw fatalError;
+  }
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(conversations));
+      localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(localConversations));
     } catch {
       // Ignore storage quota error
     }
-  }, [conversations]);
+  }, [localConversations]);
 
   useEffect(() => {
     try {
@@ -114,11 +198,188 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_CONTACTS_KEY, JSON.stringify(contacts));
+      localStorage.setItem(STORAGE_CONTACTS_KEY, JSON.stringify(localContacts));
     } catch {
       // Ignore storage quota error
     }
-  }, [contacts]);
+  }, [localContacts]);
+
+  const applyProfileToPersona = useCallback((profile: UserProfile) => {
+    setPersona((prev) => ({
+      ...prev,
+      userName: profile.aiName || profile.fullName || prev.userName,
+      referenceRegion: profile.region || prev.referenceRegion,
+    }));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (cancelled) return;
+      setAuthUser(user);
+
+      if (!user) {
+        setUserProfile(null);
+        setPrivateDetails(null);
+        setPendingGoogleUser(null);
+        setRemoteConvs([]);
+        setDraftConvs([]);
+        setRemoteMessagesByConv({});
+        setRemoteContacts([]);
+        setTransientErrorsByConv({});
+        return;
+      }
+
+      try {
+        let profile = await fetchUserProfile(user.uid);
+        if (!profile && user.email?.endsWith('@cpf.iaimagnos.app')) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          if (cancelled) return;
+          profile = await fetchUserProfile(user.uid);
+        }
+        if (cancelled) return;
+
+        if (profile) {
+          const priv = await fetchUserPrivateDetails(user.uid);
+          if (cancelled) return;
+          setUserProfile(profile);
+          setPrivateDetails(priv);
+          setPendingGoogleUser(null);
+          applyProfileToPersona(profile);
+
+          const syncedLock = syncLocalIaLockCache(profile, priv);
+          setSavedIaList(loadSavedIaList());
+          setLockScopeKey(profile.uid);
+          setLockConfig(syncedLock ?? loadAccessLockConfig(profile.uid));
+        } else if (user.providerData.some((p) => p.providerId === 'google.com')) {
+          setUserProfile(null);
+          setPrivateDetails(null);
+          setPendingGoogleUser(user);
+          setAuthModalOpen(true);
+        }
+      } catch (err) {
+        if (!cancelled && err instanceof Error) {
+          setFatalError(err);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [applyProfileToPersona]);
+
+  useEffect(() => {
+    if (!authUser) return;
+
+    const unsubContacts = subscribeUserContacts(
+      authUser.uid,
+      (items) => setRemoteContacts(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubConvs = subscribeUserConversations(
+      authUser.uid,
+      (metas) => {
+        setRemoteConvs(metas);
+        setDraftConvs((prev) => prev.filter((d) => !metas.some((m) => m.id === d.id)));
+      },
+      (err) => setFatalError(err)
+    );
+
+    return () => {
+      unsubContacts();
+      unsubConvs();
+    };
+  }, [authUser]);
+
+  const isActiveRemoteConv = useMemo(
+    () => Boolean(authUser && remoteConvs.some((c) => c.id === activeId)),
+    [authUser, remoteConvs, activeId]
+  );
+
+  useEffect(() => {
+    if (!authUser || !activeId || !isActiveRemoteConv) return;
+
+    const unsubMessages = subscribeConversationMessages(
+      authUser.uid,
+      activeId,
+      (msgs) => {
+        const enriched = msgs.map((m) => {
+          const extras = messageExtrasRef.current.get(m.id);
+          return extras ? { ...m, ...extras } : m;
+        });
+        setRemoteMessagesByConv((prev) => ({
+          ...prev,
+          [activeId]: enriched,
+        }));
+      },
+      (err) => setFatalError(err)
+    );
+
+    return () => {
+      unsubMessages();
+    };
+  }, [authUser, activeId, isActiveRemoteConv]);
+
+  useEffect(() => {
+    if (!authUser) {
+      if (!localConversations.some((c) => c.id === activeId) && localConversations[0]) {
+        setActiveId(localConversations[0].id);
+      }
+      return;
+    }
+
+    const remoteIds = new Set(remoteConvs.map((c) => c.id));
+    const draftIds = new Set(draftConvs.map((c) => c.id));
+
+    if (!remoteIds.has(activeId) && !draftIds.has(activeId)) {
+      if (remoteConvs.length > 0) {
+        setActiveId(remoteConvs[0].id);
+      } else if (draftConvs.length > 0) {
+        setActiveId(draftConvs[0].id);
+      } else {
+        const fresh = createEmptyConversation();
+        setDraftConvs([fresh]);
+        setActiveId(fresh.id);
+      }
+    }
+  }, [authUser, remoteConvs, draftConvs, activeId, localConversations]);
+
+  const conversations: Conversation[] = useMemo(() => {
+    if (!authUser) return localConversations;
+
+    const mergedRemote: Conversation[] = remoteConvs.map((meta) => {
+      const baseMsgs = remoteMessagesByConv[meta.id] ?? [];
+      const transientErrs = transientErrorsByConv[meta.id] ?? [];
+      return {
+        id: meta.id,
+        title: meta.title,
+        createdAt: meta.createdAt,
+        updatedAt: meta.updatedAt,
+        lastInteractionId: meta.lastInteractionId,
+        messages: [...baseMsgs, ...transientErrs],
+      };
+    });
+
+    const remoteSet = new Set(remoteConvs.map((c) => c.id));
+    const activeDrafts = draftConvs.filter((d) => !remoteSet.has(d.id));
+    return [...activeDrafts, ...mergedRemote];
+  }, [
+    authUser,
+    localConversations,
+    remoteConvs,
+    draftConvs,
+    remoteMessagesByConv,
+    transientErrorsByConv,
+  ]);
+
+  const contacts: ContactHubEntry[] = useMemo(() => {
+    if (!authUser) return localContacts;
+    const seen = new Set(remoteContacts.map((c) => c.id));
+    return [...remoteContacts, ...DEFAULT_SYSTEM_CONTACTS.filter((s) => !seen.has(s.id))];
+  }, [authUser, localContacts, remoteContacts]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? conversations[0],
@@ -164,26 +425,57 @@ export default function App() {
         id: crypto.randomUUID(),
         createdAt: new Date().toISOString(),
       };
-      setContacts((prev) => [next, ...prev]);
+      if (authUser) {
+        void saveUserContact(authUser.uid, next).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalContacts((prev) => [next, ...prev]);
+      }
     },
-    []
+    [authUser]
   );
 
-  const handleDeleteContact = useCallback((id: string) => {
-    setContacts((prev) => prev.filter((c) => c.id !== id));
-  }, []);
+  const handleDeleteContact = useCallback(
+    (id: string) => {
+      if (authUser) {
+        if (DEFAULT_SYSTEM_CONTACTS.some((s) => s.id === id)) return;
+        void removeUserContact(authUser.uid, id).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalContacts((prev) => prev.filter((c) => c.id !== id));
+      }
+    },
+    [authUser]
+  );
 
   const handleNewConversation = useCallback(() => {
     const next = createEmptyConversation();
-    setConversations((prev) => [next, ...prev]);
+    if (authUser) {
+      setDraftConvs((prev) => [next, ...prev]);
+    } else {
+      setLocalConversations((prev) => [next, ...prev]);
+    }
     setActiveId(next.id);
     setActiveTab('chat');
     setSidebarOpen(false);
-  }, []);
+  }, [authUser]);
 
   const handleDeleteConversation = useCallback(
     (id: string) => {
-      setConversations((prev) => {
+      if (authUser) {
+        const isRemote = remoteConvs.some((c) => c.id === id);
+        setDraftConvs((prev) => prev.filter((c) => c.id !== id));
+        if (isRemote) {
+          void removeConversationRecord(authUser.uid, id).catch((err) => {
+            setFatalError(err instanceof Error ? err : new Error(String(err)));
+          });
+        }
+        return;
+      }
+
+      setLocalConversations((prev) => {
         const remaining = prev.filter((c) => c.id !== id);
         if (remaining.length === 0) {
           const fresh = createEmptyConversation();
@@ -196,12 +488,13 @@ export default function App() {
         return remaining;
       });
     },
-    [activeId]
+    [authUser, activeId, remoteConvs]
   );
 
   const callInteractionApi = useCallback(
     async (
       targetConversationId: string,
+      targetTitle: string,
       promptText: string,
       priorMessages: ChatMessage[],
       previousInteractionId?: string,
@@ -253,18 +546,40 @@ export default function App() {
           usage: data.usage ?? null,
         };
 
-        setConversations((prev) =>
-          prev.map((conv) =>
-            conv.id === targetConversationId
-              ? {
-                  ...conv,
-                  updatedAt: new Date().toISOString(),
-                  lastInteractionId: data.id ?? conv.lastInteractionId,
-                  messages: [...conv.messages, assistantMessage],
-                }
-              : conv
-          )
-        );
+        if (authUser) {
+          messageExtrasRef.current.set(assistantMessage.id, {
+            steps: assistantMessage.steps,
+            groundingLinks: assistantMessage.groundingLinks,
+            usage: assistantMessage.usage,
+          });
+          await saveConversationMessage(
+            authUser.uid,
+            {
+              id: targetConversationId,
+              title: targetTitle,
+              lastInteractionId: data.id ?? previousInteractionId,
+            },
+            assistantMessage
+          );
+          if (data.id) {
+            await updateConversationRecord(authUser.uid, targetConversationId, {
+              lastInteractionId: data.id,
+            });
+          }
+        } else {
+          setLocalConversations((prev) =>
+            prev.map((conv) =>
+              conv.id === targetConversationId
+                ? {
+                    ...conv,
+                    updatedAt: new Date().toISOString(),
+                    lastInteractionId: data.id ?? conv.lastInteractionId,
+                    messages: [...conv.messages, assistantMessage],
+                  }
+                : conv
+            )
+          );
+        }
       } catch (err: unknown) {
         const message =
           err instanceof Error ? err.message : 'Não foi possível obter resposta da IAI Magnos.';
@@ -275,22 +590,30 @@ export default function App() {
           timestamp: new Date().toISOString(),
           error: message,
         };
-        setConversations((prev) =>
-          prev.map((conv) =>
-            conv.id === targetConversationId
-              ? {
-                  ...conv,
-                  updatedAt: new Date().toISOString(),
-                  messages: [...conv.messages, errorMessage],
-                }
-              : conv
-          )
-        );
+
+        if (authUser) {
+          setTransientErrorsByConv((prev) => ({
+            ...prev,
+            [targetConversationId]: [...(prev[targetConversationId] ?? []), errorMessage],
+          }));
+        } else {
+          setLocalConversations((prev) =>
+            prev.map((conv) =>
+              conv.id === targetConversationId
+                ? {
+                    ...conv,
+                    updatedAt: new Date().toISOString(),
+                    messages: [...conv.messages, errorMessage],
+                  }
+                : conv
+            )
+          );
+        }
       } finally {
         setIsLoading(false);
       }
     },
-    [persona, contacts, userLocation]
+    [authUser, persona, contacts, userLocation]
   );
 
   const handleSendMessage = useCallback(
@@ -309,31 +632,60 @@ export default function App() {
       };
 
       const isFirstMessage = priorMessages.length === 0;
-      const derivedTitle =
-        text.length > 42 ? `${text.slice(0, 42).trim()}...` : text;
+      const derivedTitle = text.length > 42 ? `${text.slice(0, 42).trim()}...` : text;
+      const effectiveTitle = isFirstMessage ? derivedTitle : activeConversation.title;
 
-      setConversations((prev) =>
-        prev.map((conv) =>
-          conv.id === targetId
-            ? {
-                ...conv,
-                title: isFirstMessage ? derivedTitle : conv.title,
-                updatedAt: now,
-                messages: [...conv.messages, userMessage],
-              }
-            : conv
-        )
-      );
+      if (authUser) {
+        setTransientErrorsByConv((prev) => {
+          if (!prev[targetId]?.length) return prev;
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+
+        try {
+          await ensureConversationExists(authUser.uid, {
+            id: targetId,
+            title: effectiveTitle,
+            lastInteractionId: prevInteractionId,
+          });
+          if (isFirstMessage) {
+            await updateConversationRecord(authUser.uid, targetId, { title: effectiveTitle });
+          }
+          await saveConversationMessage(
+            authUser.uid,
+            { id: targetId, title: effectiveTitle, lastInteractionId: prevInteractionId },
+            userMessage
+          );
+        } catch (err) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      } else {
+        setLocalConversations((prev) =>
+          prev.map((conv) =>
+            conv.id === targetId
+              ? {
+                  ...conv,
+                  title: effectiveTitle,
+                  updatedAt: now,
+                  messages: [...conv.messages, userMessage],
+                }
+              : conv
+          )
+        );
+      }
 
       await callInteractionApi(
         targetId,
+        effectiveTitle,
         text,
         priorMessages,
         prevInteractionId,
         overrideTools
       );
     },
-    [activeConversation, isLoading, callInteractionApi]
+    [activeConversation, authUser, isLoading, callInteractionApi]
   );
 
   const handleRetryMessage = useCallback(
@@ -357,25 +709,33 @@ export default function App() {
       const targetId = activeConversation.id;
       const priorMessages = messages.slice(0, lastUserIndex);
 
-      setConversations((prev) =>
-        prev.map((conv) =>
-          conv.id === targetId
-            ? {
-                ...conv,
-                messages: conv.messages.filter((_, idx) => idx !== errorIndex),
-              }
-            : conv
-        )
-      );
+      if (authUser) {
+        setTransientErrorsByConv((prev) => ({
+          ...prev,
+          [targetId]: (prev[targetId] ?? []).filter((m) => m.id !== targetErrorMsg.id),
+        }));
+      } else {
+        setLocalConversations((prev) =>
+          prev.map((conv) =>
+            conv.id === targetId
+              ? {
+                  ...conv,
+                  messages: conv.messages.filter((_, idx) => idx !== errorIndex),
+                }
+              : conv
+          )
+        );
+      }
 
       await callInteractionApi(
         targetId,
+        activeConversation.title,
         lastUserText,
         priorMessages,
         activeConversation.lastInteractionId
       );
     },
-    [activeConversation, isLoading, callInteractionApi]
+    [activeConversation, authUser, isLoading, callInteractionApi]
   );
 
   const handleLaunchBusinessChatbot = useCallback(
@@ -418,155 +778,289 @@ export default function App() {
     [handleSendMessage]
   );
 
+  const handleOpenAuthModal = useCallback((mode: AuthModalMode) => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleAuthenticated = useCallback(
+    (
+      profile: UserProfile,
+      priv: UserPrivateDetails | null,
+      options?: { unlockImmediately?: boolean; updatedLockConfig?: AccessLockConfig }
+    ) => {
+      setUserProfile(profile);
+      setPrivateDetails(priv);
+      setPendingGoogleUser(null);
+      applyProfileToPersona(profile);
+
+      const synced = syncLocalIaLockCache(profile, priv);
+      setSavedIaList(loadSavedIaList());
+      setLockScopeKey(profile.uid);
+      setLockConfig(
+        options?.updatedLockConfig ?? synced ?? loadAccessLockConfig(profile.uid)
+      );
+      if (options?.unlockImmediately) {
+        setIsReconfiguringLock(false);
+        setIsAppUnlocked(true);
+      }
+    },
+    [applyProfileToPersona]
+  );
+
+  const handleSelectIaScope = useCallback(
+    (nextScopeKey: string) => {
+      if (authUser && authUser.uid !== nextScopeKey) {
+        void logoutUser();
+      }
+      setLockScopeKey(nextScopeKey);
+      setLockConfig(loadAccessLockConfig(nextScopeKey));
+    },
+    [authUser]
+  );
+
+  const handleSignOut = useCallback(() => {
+    void logoutUser();
+  }, []);
+
+  const handleLockApp = useCallback(() => {
+    const scope = authUser?.uid || lockScopeKey;
+    setLockScopeKey(scope);
+    setLockConfig(loadAccessLockConfig(scope));
+    setIsReconfiguringLock(false);
+    setIsAppUnlocked(false);
+  }, [authUser, lockScopeKey]);
+
+  const handleReconfigureLock = useCallback(() => {
+    const scope = authUser?.uid || lockScopeKey;
+    setLockScopeKey(scope);
+    setLockConfig(loadAccessLockConfig(scope));
+    setIsReconfiguringLock(true);
+  }, [authUser, lockScopeKey]);
+
+  const activeIaSummary = useMemo(() => {
+    if (lockScopeKey === 'local') return null;
+    if (userProfile && userProfile.uid === lockScopeKey) {
+      return {
+        uid: userProfile.uid,
+        aiName: userProfile.aiName || userProfile.fullName,
+        fullName: userProfile.fullName,
+        cpfMasked: userProfile.cpfMasked,
+        connectedEmail: privateDetails?.connectedEmail,
+      };
+    }
+    return savedIaList.find((item) => item.uid === lockScopeKey) ?? null;
+  }, [lockScopeKey, userProfile, privateDetails, savedIaList]);
+
+  const effectiveLockScope = isReconfiguringLock && authUser ? authUser.uid : lockScopeKey;
+
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 sm:gap-8 border-b border-slate-200 bg-white px-4 sm:px-6">
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-label={sidebarOpen ? 'Fechar barra lateral' : 'Abrir barra lateral'}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden focus-visible:outline-2 focus-visible:outline-blue-600"
-          >
-            {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-          <a
-            href="#conversa"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('chat');
-            }}
-            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            IAI Magnos
-          </a>
-        </div>
-
-        <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto" aria-label="Navegação principal">
-          {(
-            [
-              { id: 'chat', label: 'Conversa' },
-              { id: 'business', label: 'Empresas e Serviços' },
-              { id: 'persona', label: 'Roteiro e Persona' },
-              { id: 'host', label: 'Host HTML e GitHub' },
-            ] as const
-          ).map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`relative min-h-[40px] px-1 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
-                  isActive
-                    ? 'text-blue-700'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-                {isActive && (
-                  <span
-                    className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-700"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            onClick={handleNewConversation}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Nova Conversa</span>
-            <span className="sm:hidden">Nova</span>
-          </button>
-        </div>
-      </header>
-
-      <div className="flex flex-1 overflow-hidden">
-        <Sidebar
-          conversations={conversations}
-          activeId={activeConversation?.id ?? ''}
-          activeUserName={persona.userName}
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          onSelectConversation={(id) => {
-            setActiveId(id);
-            setActiveTab('chat');
+    <>
+      {!isAppUnlocked || isReconfiguringLock ? (
+        <AppLockGate
+          existingConfig={lockConfig}
+          lockScopeKey={effectiveLockScope}
+          activeIaSummary={activeIaSummary}
+          savedIaList={savedIaList}
+          userDisplayName={userProfile?.aiName || userProfile?.fullName || persona.userName}
+          isReconfiguring={isReconfiguringLock}
+          onSelectIaScope={handleSelectIaScope}
+          onOpenAuthModal={handleOpenAuthModal}
+          onCancelReconfigure={() => setIsReconfiguringLock(false)}
+          onCpfAuthenticated={(profile, priv) => {
+            handleAuthenticated(profile, priv, { unlockImmediately: true });
           }}
-          onDeleteConversation={handleDeleteConversation}
-          onOpenPersona={() => setActiveTab('persona')}
+          onUnlocked={(cfg) => {
+            setLockConfig(cfg);
+            setIsReconfiguringLock(false);
+            setIsAppUnlocked(true);
+          }}
         />
-
-        <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
-          {activeTab !== 'chat' && (
-            <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
+      ) : (
+        <div className="flex h-screen w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
+          <header className="flex h-14 shrink-0 items-center justify-between gap-4 sm:gap-8 border-b border-slate-200 bg-white px-4 sm:px-6">
+            <div className="flex items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => setHubOpen(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                onClick={() => setSidebarOpen((prev) => !prev)}
+                aria-label={sidebarOpen ? 'Fechar barra lateral' : 'Abrir barra lateral'}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden focus-visible:outline-2 focus-visible:outline-blue-600"
               >
-                <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                <span>Hub de Contatos</span>
+                {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              </button>
+              <a
+                href="#conversa"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab('chat');
+                }}
+                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+              >
+                IAI Magnos
+              </a>
+            </div>
+
+            <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto" aria-label="Navegação principal">
+              {(
+                [
+                  { id: 'chat', label: 'Conversa' },
+                  { id: 'business', label: 'Empresas e Serviços' },
+                  { id: 'persona', label: 'Roteiro e Persona' },
+                  { id: 'settings', label: 'Configurações' },
+                ] as const
+              ).map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`relative min-h-[40px] px-1 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                      isActive
+                        ? 'text-blue-700'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                    {isActive && (
+                      <span
+                        className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-700"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={handleNewConversation}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Nova Conversa</span>
+                <span className="sm:hidden">Nova</span>
               </button>
             </div>
-          )}
+          </header>
 
-          <div className="flex-1 overflow-hidden">
-            {activeTab === 'chat' && (
-              <ChatWorkspace
-                messages={activeConversation?.messages ?? []}
-                persona={persona}
-                isLoading={isLoading}
-                userLocation={userLocation}
-                locationError={locationError}
-                isLocating={isLocating}
-                onRequestLocation={handleRequestLocation}
-                onClearLocation={handleClearLocation}
-                onSendMessage={(text) => void handleSendMessage(text)}
-                onRetryMessage={(idx) => void handleRetryMessage(idx)}
-                onUpdatePersona={setPersona}
-                onSaveLinkToHub={handleAddContact}
-                onOpenContactsHub={() => setHubOpen(true)}
-              />
-            )}
-            {activeTab === 'business' && (
-              <BusinessHubView
-                contacts={contacts}
-                referenceRegion={persona.referenceRegion}
-                onAddContact={handleAddContact}
-                onDeleteContact={handleDeleteContact}
-                onLaunchBusinessChatbot={handleLaunchBusinessChatbot}
-              />
-            )}
-            {activeTab === 'persona' && (
-              <PersonaEditor
-                persona={persona}
-                contacts={contacts}
-                onUpdatePersona={setPersona}
-                onTestPromptInChat={handleTestPromptInChat}
-              />
-            )}
-            {activeTab === 'host' && (
-              <HostGitHubView persona={persona} contacts={contacts} />
-            )}
+          <div className="flex flex-1 overflow-hidden">
+            <Sidebar
+              conversations={conversations}
+              activeId={activeConversation?.id ?? ''}
+              activeUserName={persona.userName}
+              authUser={authUser}
+              userProfile={userProfile}
+              connectedEmail={privateDetails?.connectedEmail}
+              isOpen={sidebarOpen}
+              onClose={() => setSidebarOpen(false)}
+              onSelectConversation={(id) => {
+                setActiveId(id);
+                setActiveTab('chat');
+              }}
+              onDeleteConversation={handleDeleteConversation}
+              onOpenPersona={() => setActiveTab('persona')}
+              onOpenAuthModal={handleOpenAuthModal}
+              onSignOut={handleSignOut}
+              onLockApp={handleLockApp}
+            />
+
+            <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
+              {activeTab !== 'chat' && (
+                <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setHubOpen(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                  >
+                    <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>Hub de Contatos</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="flex-1 overflow-hidden">
+                {activeTab === 'chat' && (
+                  <ChatWorkspace
+                    messages={activeConversation?.messages ?? []}
+                    persona={persona}
+                    isLoading={isLoading}
+                    userLocation={userLocation}
+                    locationError={locationError}
+                    isLocating={isLocating}
+                    onRequestLocation={handleRequestLocation}
+                    onClearLocation={handleClearLocation}
+                    onSendMessage={(text) => void handleSendMessage(text)}
+                    onRetryMessage={(idx) => void handleRetryMessage(idx)}
+                    onUpdatePersona={setPersona}
+                    onSaveLinkToHub={handleAddContact}
+                    onOpenContactsHub={() => setHubOpen(true)}
+                  />
+                )}
+                {activeTab === 'business' && (
+                  <BusinessHubView
+                    contacts={contacts}
+                    referenceRegion={persona.referenceRegion}
+                    onAddContact={handleAddContact}
+                    onDeleteContact={handleDeleteContact}
+                    onLaunchBusinessChatbot={handleLaunchBusinessChatbot}
+                  />
+                )}
+                {activeTab === 'persona' && (
+                  <PersonaEditor
+                    persona={persona}
+                    userProfile={userProfile}
+                    privateDetails={privateDetails}
+                    onUpdatePersona={setPersona}
+                    onTestPromptInChat={handleTestPromptInChat}
+                    onReconfigureLock={handleReconfigureLock}
+                    onLockApp={handleLockApp}
+                    onOpenEmailRecovery={() => handleOpenAuthModal('recover')}
+                    onOpenIaSwitcher={() => handleOpenAuthModal('register')}
+                  />
+                )}
+                {activeTab === 'settings' && (
+                  <SettingsView
+                    authUser={authUser}
+                    userProfile={userProfile}
+                    privateDetails={privateDetails}
+                    lockConfig={lockConfig}
+                    lockScopeKey={effectiveLockScope}
+                    onUpdateLockConfig={(cfg) => setLockConfig(cfg)}
+                    onUpdatePrivateDetails={(details) => setPrivateDetails(details)}
+                    onOpenAuthModal={handleOpenAuthModal}
+                    onLockApp={handleLockApp}
+                  />
+                )}
+              </div>
+            </main>
+
+            <ContactsHubPanel
+              contacts={contacts}
+              isOpen={hubOpen}
+              onClose={() => setHubOpen(false)}
+              onAddContact={handleAddContact}
+              onDeleteContact={handleDeleteContact}
+              onAskChatbotAboutContact={handleAskAboutContact}
+            />
           </div>
-        </main>
+        </div>
+      )}
 
-        <ContactsHubPanel
-          contacts={contacts}
-          isOpen={hubOpen}
-          onClose={() => setHubOpen(false)}
-          onAddContact={handleAddContact}
-          onDeleteContact={handleDeleteContact}
-          onAskChatbotAboutContact={handleAskAboutContact}
+      {authModalOpen && (
+        <AuthModal
+          isOpen={authModalOpen}
+          initialMode={authModalMode}
+          pendingGoogleUser={pendingGoogleUser}
+          currentAuthUser={authUser}
+          currentProfile={userProfile}
+          currentPrivateDetails={privateDetails}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={handleAuthenticated}
         />
-      </div>
-    </div>
+      )}
+    </>
   );
 }

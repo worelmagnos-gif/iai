@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly minimal profile for an authenticated user registered with CPF and password.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "cpfMasked": {
+          "type": "string",
+          "minLength": 14,
+          "maxLength": 14,
+          "pattern": "^\\*\\*\\*\\.[0-9]{3}\\.[0-9]{3}-\\*\\*$"
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["pessoa", "empresario"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user"]
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "aiName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "fullName", "cpfMasked", "accountType", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII storage containing the AI account's CPF, connected email, and per-AI pattern lock hash.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cpfDigits": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[0-9]{11}$"
+        },
+        "connectedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "emailVerifiedLinked": {
+          "type": "boolean"
+        },
+        "recoveryPhone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^\\+[1-9][0-9]{9,14}$"
+        },
+        "phoneVerifiedLinked": {
+          "type": "boolean"
+        },
+        "connectedGithub": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "githubVerifiedLinked": {
+          "type": "boolean"
+        },
+        "patternHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "patternSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "digitalMethod": {
+          "type": "string",
+          "enum": ["webauthn", "pattern_only", "touch_hold"]
+        },
+        "credentialId": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "cpfDigits", "updatedAt"]
+    },
+    "ContactEntry": {
+      "title": "ContactEntry",
+      "description": "Saved contact or business entity in the user's Contacts Hub.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "intent": {
+          "type": "string",
+          "enum": ["oferta", "demanda", "utilidade"]
+        },
+        "scale": {
+          "type": "string",
+          "enum": ["maior", "menor"]
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "websiteOrMap": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "category", "intent", "scale", "createdAt"]
+    },
+    "ConversationRecord": {
+      "title": "ConversationRecord",
+      "description": "Metadata for an IAI Magnos conversation owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "lastInteractionId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Individual message inside a user's conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 30000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profile keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII subcollection for storing normalized CPF digits."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ContactEntry" },
+      "description": "User-owned Contacts Hub entries for Maiores and Menores buscas."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/ConversationRecord" },
+      "description": "User-owned chat conversations."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Messages belonging to a user-owned conversation."
+    }
+  }
+}

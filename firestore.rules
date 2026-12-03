@@ -1,0 +1,173 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'cpfMasked', 'accountType', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'cpfMasked', 'accountType', 'role', 'region', 'aiName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.cpfMasked is string && data.cpfMasked.size() == 14 && data.cpfMasked.matches('^\\*\\*\\*\\.[0-9]{3}\\.[0-9]{3}-\\*\\*$')
+        && data.accountType is string && data.accountType in ['pessoa', 'empresario']
+        && data.role is string && data.role == 'user'
+        && (!('region' in data) || (data.region is string && data.region.size() <= 100))
+        && (!('aiName' in data) || (data.aiName is string && data.aiName.size() >= 2 && data.aiName.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'cpfDigits', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'cpfDigits', 'connectedEmail', 'emailVerifiedLinked', 'recoveryPhone', 'phoneVerifiedLinked', 'connectedGithub', 'githubVerifiedLinked', 'patternHash', 'patternSalt', 'digitalMethod', 'credentialId', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.cpfDigits is string && data.cpfDigits.size() == 11 && data.cpfDigits.matches('^[0-9]{11}$')
+        && (!('connectedEmail' in data) || (data.connectedEmail is string && data.connectedEmail.size() <= 160))
+        && (!('emailVerifiedLinked' in data) || data.emailVerifiedLinked is bool)
+        && (!('recoveryPhone' in data) || (data.recoveryPhone is string && data.recoveryPhone.size() <= 20 && data.recoveryPhone.matches('^\\+[1-9][0-9]{9,14}$')))
+        && (!('phoneVerifiedLinked' in data) || data.phoneVerifiedLinked is bool)
+        && (!('connectedGithub' in data) || (data.connectedGithub is string && data.connectedGithub.size() <= 120))
+        && (!('githubVerifiedLinked' in data) || data.githubVerifiedLinked is bool)
+        && (!('patternHash' in data) || (data.patternHash is string && data.patternHash.size() <= 128))
+        && (!('patternSalt' in data) || (data.patternSalt is string && data.patternSalt.size() <= 64))
+        && (!('digitalMethod' in data) || (data.digitalMethod is string && data.digitalMethod in ['webauthn', 'pattern_only', 'touch_hold']))
+        && (!('credentialId' in data) || (data.credentialId is string && data.credentialId.size() <= 512))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'intent', 'scale', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'intent', 'scale', 'phone', 'websiteOrMap', 'region', 'notes', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.intent is string && data.intent in ['oferta', 'demanda', 'utilidade']
+        && data.scale is string && data.scale in ['maior', 'menor']
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('websiteOrMap' in data) || (data.websiteOrMap is string && data.websiteOrMap.size() <= 500))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidConversationRecord(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'lastInteractionId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('lastInteractionId' in data) || (data.lastInteractionId is string && data.lastInteractionId.size() <= 256))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversationMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'role', 'content', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 30000
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'accountType', 'region', 'aiName', 'updatedAt']);
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'info';
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().cpfDigits == existing().cpfDigits
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['connectedEmail', 'emailVerifiedLinked', 'recoveryPhone', 'phoneVerifiedLinked', 'connectedGithub', 'githubVerifiedLinked', 'patternHash', 'patternSalt', 'digitalMethod', 'credentialId', 'updatedAt']);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(contactId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && isValidContactEntry(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(contactId);
+      }
+
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isValidConversationRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isValidConversationRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastInteractionId', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId))
+            && isValidConversationMessage(incoming(), userId)
+            && incoming().createdAt == request.time;
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

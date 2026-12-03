@@ -9,7 +9,7 @@ export function buildSystemInstruction(
   const activeUser = config.userName.trim() || 'Magnos';
   parts.push(
     config.additionalInstruction.trim() ||
-      'Você é a IAI Magnos (Inteligência Artificial Internacional). Fale em português do Brasil com clareza e cordialidade.'
+      'Sou seu auxílio na língua portuguesa brasileira.'
   );
 
   parts.push(`O usuário atual interagindo com você se chama "${activeUser}".`);
