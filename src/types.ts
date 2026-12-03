@@ -1,6 +1,6 @@
 export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
 
-export type WorkspaceTab = 'chat' | 'business' | 'persona' | 'settings';
+export type WorkspaceTab = 'chat' | 'activities' | 'business' | 'persona' | 'settings';
 
 export type SearchScale = 'maior' | 'menor';
 

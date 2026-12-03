@@ -1,6 +1,7 @@
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Menu, Plus, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivitiesView } from './components/ActivitiesView';
 import { AppLockGate } from './components/AppLockGate';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
@@ -904,6 +905,7 @@ export default function App() {
               {(
                 [
                   { id: 'chat', label: 'Conversa' },
+                  { id: 'activities', label: 'Atividades' },
                   { id: 'business', label: 'Empresas e Serviços' },
                   { id: 'persona', label: 'Roteiro e Persona' },
                   { id: 'settings', label: 'Configurações' },
@@ -998,6 +1000,9 @@ export default function App() {
                     onSaveLinkToHub={handleAddContact}
                     onOpenContactsHub={() => setHubOpen(true)}
                   />
+                )}
+                {activeTab === 'activities' && (
+                  <ActivitiesView onLaunchActivityInChat={handleTestPromptInChat} />
                 )}
                 {activeTab === 'business' && (
                   <BusinessHubView
