@@ -1,0 +1,323 @@
+import { Play, RotateCcw } from 'lucide-react';
+import { DEFAULT_PERSONA_CONFIG } from '../types';
+import type { ContactHubEntry, PersonaConfig } from '../types';
+import { buildSystemInstruction } from '../utils/promptBuilder';
+
+interface PersonaEditorProps {
+  persona: PersonaConfig;
+  contacts: ContactHubEntry[];
+  onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
+  onTestPromptInChat: (prompt: string) => void;
+}
+
+export function PersonaEditor({
+  persona,
+  contacts,
+  onUpdatePersona,
+  onTestPromptInChat,
+}: PersonaEditorProps) {
+  const compiledInstruction = buildSystemInstruction(persona, contacts);
+
+  return (
+    <div className="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-8 sm:py-8">
+      <div className="mx-auto max-w-5xl">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
+              Roteiro e Persona da IAI Magnos
+            </h1>
+            <p className="mt-1 text-sm text-slate-500">
+              Ajuste o reconhecimento do usuário, a região de busca, serviços úteis e auxílio empresarial.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onUpdatePersona(() => DEFAULT_PERSONA_CONFIG)}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Restaurar Padrão</span>
+          </button>
+        </div>
+
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+          <div className="space-y-5 lg:col-span-7">
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between gap-4">
+                <label htmlFor="active-user-input" className="text-sm font-semibold text-slate-900">
+                  Usuário Ativo
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePersona((prev) => ({ ...prev, userName: 'Magnos' }))
+                    }
+                    className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      persona.userName === 'Magnos'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    Magnos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePersona((prev) => ({ ...prev, userName: 'Visitante' }))
+                    }
+                    className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      persona.userName === 'Visitante'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    Visitante
+                  </button>
+                </div>
+              </div>
+              <input
+                id="active-user-input"
+                type="text"
+                value={persona.userName}
+                onChange={(e) =>
+                  onUpdatePersona((prev) => ({ ...prev, userName: e.target.value }))
+                }
+                placeholder="Ex: Magnos"
+                className="mt-3 w-full min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Busca de Serviços Locais e Telefones Úteis
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Habilita socorro, abastecimento/conveniência, hospitais, escolas, farmácias, descanso e hotéis.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={persona.localServicesEnabled}
+                    onChange={(e) =>
+                      onUpdatePersona((prev) => ({
+                        ...prev,
+                        localServicesEnabled: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span className="text-xs font-medium text-slate-700">Ativa</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Auxílio Empresarial e Conexão de Entidades
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Conecta empresários e pessoas diretamente ao contato de entidades que oferecem ou precisam do serviço/produto.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={persona.businessMatchingEnabled}
+                    onChange={(e) =>
+                      onUpdatePersona((prev) => ({
+                        ...prev,
+                        businessMatchingEnabled: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span className="text-xs font-medium text-slate-700">Ativa</span>
+                </label>
+              </div>
+
+              <div className="border-t border-slate-100 pt-4">
+                <label
+                  htmlFor="reference-region-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Cidade ou Região de Referência (opcional)
+                </label>
+                <input
+                  id="reference-region-input"
+                  type="text"
+                  value={persona.referenceRegion}
+                  onChange={(e) =>
+                    onUpdatePersona((prev) => ({
+                      ...prev,
+                      referenceRegion: e.target.value,
+                    }))
+                  }
+                  placeholder="Ex: Campinas, SP ou Centro, Curitiba"
+                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+              </div>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Saudação de Identidade
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Resposta automática ao iniciar diálogo ou confirmar quem é a IA.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={persona.greetingEnabled}
+                    onChange={(e) =>
+                      onUpdatePersona((prev) => ({
+                        ...prev,
+                        greetingEnabled: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span className="text-xs font-medium text-slate-700">Ativa</span>
+                </label>
+              </div>
+              <textarea
+                rows={2}
+                value={persona.greetingPhrase}
+                disabled={!persona.greetingEnabled}
+                onChange={(e) =>
+                  onUpdatePersona((prev) => ({ ...prev, greetingPhrase: e.target.value }))
+                }
+                className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:opacity-50"
+              />
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Regra de Esclarecimento Educado
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Quando o pedido for vago, questiona a finalidade antes de aprofundar.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={persona.clarificationEnabled}
+                    onChange={(e) =>
+                      onUpdatePersona((prev) => ({
+                        ...prev,
+                        clarificationEnabled: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span className="text-xs font-medium text-slate-700">Ativa</span>
+                </label>
+              </div>
+              <textarea
+                rows={2}
+                value={persona.clarificationPhrase}
+                disabled={!persona.clarificationEnabled}
+                onChange={(e) =>
+                  onUpdatePersona((prev) => ({
+                    ...prev,
+                    clarificationPhrase: e.target.value,
+                  }))
+                }
+                className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:opacity-50"
+              />
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <label htmlFor="base-instruction" className="text-sm font-semibold text-slate-900">
+                Diretrizes Gerais do Sistema
+              </label>
+              <textarea
+                id="base-instruction"
+                rows={3}
+                value={persona.additionalInstruction}
+                onChange={(e) =>
+                  onUpdatePersona((prev) => ({
+                    ...prev,
+                    additionalInstruction: e.target.value,
+                  }))
+                }
+                className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+            </section>
+          </div>
+
+          <div className="space-y-5 lg:col-span-5">
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Instrução Compilada
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Texto exato enviado como instrução de sistema (inclui os contatos do Hub).
+              </p>
+              <pre className="mt-3 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
+                {compiledInstruction}
+              </pre>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Cenários de Teste Rápido
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Dispare uma consulta diretamente na conversa para validar o comportamento.
+              </p>
+              <div className="mt-4 space-y-2.5">
+                {[
+                  {
+                    label: 'Telefones úteis de emergência',
+                    prompt:
+                      'Quais são os principais telefones de emergência e contatos úteis de socorro no Brasil?',
+                  },
+                  {
+                    label: 'Busca empresarial B2B',
+                    prompt: persona.referenceRegion.trim()
+                      ? `Sou empresário buscando fornecedores de embalagens e transporte em ${persona.referenceRegion.trim()} com contato.`
+                      : 'Sou empresário buscando fornecedores de embalagens industriais em São Paulo, SP com contato.',
+                  },
+                  {
+                    label: 'Hospitais, farmácias e abastecimento',
+                    prompt: persona.referenceRegion.trim()
+                      ? `Busque hospitais, farmácias e postos de abastecimento com conveniência em ${persona.referenceRegion.trim()}.`
+                      : 'Busque hospitais, farmácias e postos com conveniência no centro de São Paulo, SP.',
+                  },
+                  {
+                    label: 'Testar saudação direta',
+                    prompt: 'Você é a IAI Magnos?',
+                  },
+                ].map((scenario) => (
+                  <button
+                    key={scenario.label}
+                    type="button"
+                    onClick={() => onTestPromptInChat(scenario.prompt)}
+                    className="flex w-full min-h-[44px] items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40 focus-visible:outline-2 focus-visible:outline-blue-600"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900">{scenario.label}</div>
+                      <div className="truncate text-xs text-slate-500">{scenario.prompt}</div>
+                    </div>
+                    <Play className="h-3.5 w-3.5 shrink-0 text-blue-700" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

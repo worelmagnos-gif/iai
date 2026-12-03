@@ -1,0 +1,6 @@
+{
+  "name": "IAI Magnos",
+  "description": "Estúdio interativo da IAI Magnos (Inteligência Artificial Internacional) para conversas, personalização de roteiro e execução de código.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
