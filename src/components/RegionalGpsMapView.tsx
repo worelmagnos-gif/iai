@@ -693,6 +693,7 @@ function RegionalGpsInner({
   const [selectedNetworkPost, setSelectedNetworkPost] = useState<
     (NetworkPost & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
   >(null);
+  const [showCurrentLocationInfo, setShowCurrentLocationInfo] = useState(false);
   const [markerElements, setMarkerElements] = useState<
     Record<string, google.maps.marker.AdvancedMarkerElement>
   >({});
@@ -725,6 +726,24 @@ function RegionalGpsInner({
   onClearRequestedSearchQueryRef.current = onClearRequestedSearchQuery;
 
   const radiusMeters = radiusKm * 1000;
+
+  const currentGpsLatLng = useMemo(
+    () =>
+      userLocation
+        ? { lat: userLocation.latitude, lng: userLocation.longitude }
+        : null,
+    [userLocation]
+  );
+
+  const isCurrentGpsSeparateFromAnchor = useMemo(() => {
+    if (!currentGpsLatLng) return false;
+    return haversineDistanceKm(currentGpsLatLng, anchor) > 0.03;
+  }, [currentGpsLatLng, anchor]);
+
+  const currentLocationMapsUrl = useMemo(() => {
+    const targetPoint = currentGpsLatLng ?? anchor;
+    return `https://www.google.com/maps/search/?api=1&query=${targetPoint.lat},${targetPoint.lng}`;
+  }, [currentGpsLatLng, anchor]);
 
   const nearbyNetworkPosts = useMemo(() => {
     return networkPosts
@@ -1381,7 +1400,19 @@ function RegionalGpsInner({
             <button
               type="button"
               onClick={() => {
-                setHasAnchoredToGps(false);
+                if (currentGpsLatLng) {
+                  setAnchor(currentGpsLatLng);
+                  setHasAnchoredToGps(true);
+                  setShowCurrentLocationInfo(true);
+                  if (map) {
+                    map.panTo(currentGpsLatLng);
+                    if ((map.getZoom() ?? 11) < 14) {
+                      map.setZoom(15);
+                    }
+                  }
+                } else {
+                  setHasAnchoredToGps(false);
+                }
                 if (onLocateMyRegion) {
                   onLocateMyRegion();
                 } else {
@@ -1392,7 +1423,7 @@ function RegionalGpsInner({
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
               <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isLocating ? 'Localizando...' : 'Minha Região'}</span>
+              <span>{isLocating ? 'Localizando...' : 'Localização Atual'}</span>
             </button>
 
             <button
@@ -1414,6 +1445,28 @@ function RegionalGpsInner({
               <span>{watchEnabled ? 'Rastreio Ativo' : 'Rastrear ao Vivo'}</span>
             </button>
           </div>
+
+          <a
+            href={currentLocationMapsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              if (!userLocation && !isLocating) {
+                onRequestLocation();
+              }
+            }}
+            className="flex w-full min-h-[38px] items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100/80"
+          >
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <Crosshair className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {currentGpsLatLng
+                  ? `Abrir localização atual no Google Maps (${currentGpsLatLng.lat.toFixed(4)}, ${currentGpsLatLng.lng.toFixed(4)})`
+                  : 'Abrir ponto do mapa no Google Maps'}
+              </span>
+            </span>
+            <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </a>
 
           {onOpenNetworkLaunch && (
             <button
@@ -1921,6 +1974,7 @@ function RegionalGpsInner({
                 <button
                   type="button"
                   onClick={() => {
+                    setShowCurrentLocationInfo(false);
                     setSelectedPlace(place);
                     map?.panTo(place.location);
                     if ((map?.getZoom() ?? 11) < 13) {
@@ -2146,17 +2200,23 @@ function RegionalGpsInner({
               clickable={false}
             />
 
-            {/* Marcador da Âncora GPS do Usuário */}
+            {/* Marcador da Âncora GPS / Localização Atual do Usuário */}
             <AdvancedMarker
+              ref={registerMarkerRef('gps-anchor')}
               position={anchor}
               draggable={true}
+              onClick={() => {
+                setSelectedPlace(null);
+                setSelectedNetworkPost(null);
+                setShowCurrentLocationInfo(true);
+              }}
               onDragEnd={(ev) => {
                 if (!ev.latLng) return;
                 const next = { lat: ev.latLng.lat(), lng: ev.latLng.lng() };
                 setAnchor(next);
                 onUpdateCoordinates({ latitude: next.lat, longitude: next.lng });
               }}
-              title="Sua localização GPS (arraste para ajustar centro de 20 km)"
+              title="Sua localização GPS (clique para detalhes ou arraste para ajustar centro de 20 km)"
             >
               <Pin
                 background="#1d4ed8"
@@ -2166,6 +2226,28 @@ function RegionalGpsInner({
                 glyphText="GPS"
               />
             </AdvancedMarker>
+
+            {/* Marcador separado da localização atual quando o centro do raio foi movido */}
+            {currentGpsLatLng && isCurrentGpsSeparateFromAnchor && (
+              <AdvancedMarker
+                ref={registerMarkerRef('current-gps')}
+                position={currentGpsLatLng}
+                onClick={() => {
+                  setSelectedPlace(null);
+                  setSelectedNetworkPost(null);
+                  setShowCurrentLocationInfo(true);
+                }}
+                title="Sua localização atual em tempo real"
+              >
+                <Pin
+                  background="#059669"
+                  borderColor="#ffffff"
+                  glyphColor="#ffffff"
+                  scale={1.05}
+                  glyphText="EU"
+                />
+              </AdvancedMarker>
+            )}
 
             {/* Marcadores dos Locais Encontrados no Raio */}
             {places.map((place, index) => {
@@ -2177,6 +2259,7 @@ function RegionalGpsInner({
                   position={place.location}
                   title={`${place.name} (${place.distanceKm.toFixed(1)} km)`}
                   onClick={() => {
+                    setShowCurrentLocationInfo(false);
                     setSelectedNetworkPost(null);
                     setSelectedPlace(place);
                   }}
@@ -2204,6 +2287,7 @@ function RegionalGpsInner({
                   position={post.location}
                   title={`${post.title} — ${isGroup ? 'Grupo Empresarial' : 'Pessoa Próxima'} (${post.distanceKm.toFixed(1)} km)`}
                   onClick={() => {
+                    setShowCurrentLocationInfo(false);
                     setSelectedPlace(null);
                     setSelectedNetworkPost(post);
                   }}
@@ -2357,6 +2441,60 @@ function RegionalGpsInner({
                 </div>
               </InfoWindow>
             )}
+            {showCurrentLocationInfo &&
+              markerElements[
+                isCurrentGpsSeparateFromAnchor && currentGpsLatLng ? 'current-gps' : 'gps-anchor'
+              ] && (
+                <InfoWindow
+                  anchor={
+                    markerElements[
+                      isCurrentGpsSeparateFromAnchor && currentGpsLatLng
+                        ? 'current-gps'
+                        : 'gps-anchor'
+                    ]
+                  }
+                  onCloseClick={() => setShowCurrentLocationInfo(false)}
+                  maxWidth={280}
+                >
+                  <div className="space-y-2 p-0.5 text-slate-900">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {currentGpsLatLng ? 'Sua localização atual' : 'Centro do raio no mapa'}
+                      </div>
+                      {(detectedRegionLabel || referenceRegion.trim()) && (
+                        <div className="mt-0.5 text-[11px] font-medium text-blue-800">
+                          {detectedRegionLabel || referenceRegion.trim()}
+                        </div>
+                      )}
+                      <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                        {(currentGpsLatLng ?? anchor).lat.toFixed(5)},{' '}
+                        {(currentGpsLatLng ?? anchor).lng.toFixed(5)}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <a
+                        href={currentLocationMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                      >
+                        <span>Abrir no Google Maps</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStreetViewTarget(currentGpsLatLng ?? anchor);
+                          setShowCurrentLocationInfo(false);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        Street View
+                      </button>
+                    </div>
+                  </div>
+                </InfoWindow>
+              )}
           </GoogleMap>
         </div>
 

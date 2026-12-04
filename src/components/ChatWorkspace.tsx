@@ -370,15 +370,18 @@ export function ChatWorkspace({
 
   const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
   const trimmedInput = input.trim();
-  const googleMapsQuery = trimmedInput
-    ? activeRegionText
-      ? `${trimmedInput}, ${activeRegionText}`
-      : trimmedInput
+  const googleMapsShortcutUrl = trimmedInput
+    ? userLocation
+      ? `https://www.google.com/maps/search/${encodeURIComponent(
+          activeRegionText ? `${trimmedInput} ${activeRegionText}` : trimmedInput
+        )}/@${userLocation.latitude},${userLocation.longitude},15z`
+      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+          activeRegionText ? `${trimmedInput}, ${activeRegionText}` : trimmedInput
+        )}`
     : userLocation
-    ? `${userLocation.latitude},${userLocation.longitude}`
-    : activeRegionText;
-  const googleMapsShortcutUrl = googleMapsQuery
-    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleMapsQuery)}`
+    ? `https://www.google.com/maps/search/?api=1&query=${userLocation.latitude},${userLocation.longitude}`
+    : activeRegionText
+    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(activeRegionText)}`
     : 'https://www.google.com/maps';
 
   useEffect(() => {
@@ -778,11 +781,26 @@ export function ChatWorkspace({
                 href={googleMapsShortcutUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Abrir atalho direto no Google Maps"
+                onClick={() => {
+                  if (!userLocation && !isLocating) {
+                    onRequestLocation();
+                  }
+                }}
+                title={
+                  userLocation
+                    ? `Abrir localização atual (${userLocation.latitude.toFixed(5)}, ${userLocation.longitude.toFixed(5)}) no Google Maps`
+                    : 'Abrir atalho direto no Google Maps'
+                }
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 whitespace-nowrap shrink-0"
               >
                 <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{trimmedInput ? 'Buscar no Google Maps' : 'Google Maps'}</span>
+                <span>
+                  {trimmedInput
+                    ? 'Buscar no Google Maps'
+                    : userLocation
+                    ? 'Google Maps · Localização atual'
+                    : 'Google Maps'}
+                </span>
                 <ExternalLink className="h-3 w-3" aria-hidden="true" />
               </a>
 
