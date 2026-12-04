@@ -1,15 +1,19 @@
 import { Fingerprint, KeyRound, Lock, Mail, Play, RotateCcw } from 'lucide-react';
+import type { AccessLockConfig } from '../services/accessLockService';
 import { DEFAULT_PERSONA_CONFIG } from '../types';
 import type { PersonaConfig, UserPrivateDetails, UserProfile } from '../types';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
+import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 interface PersonaEditorProps {
   persona: PersonaConfig;
   userProfile?: UserProfile | null;
   privateDetails?: UserPrivateDetails | null;
+  lockConfig?: AccessLockConfig | null;
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onTestPromptInChat: (prompt: string) => void;
   onReconfigureLock: () => void;
+  onOpenPatternSettings: () => void;
   onLockApp: () => void;
   onOpenEmailRecovery: () => void;
   onOpenIaSwitcher: () => void;
@@ -19,9 +23,11 @@ export function PersonaEditor({
   persona,
   userProfile,
   privateDetails,
+  lockConfig,
   onUpdatePersona,
   onTestPromptInChat,
   onReconfigureLock,
+  onOpenPatternSettings,
   onLockApp,
   onOpenEmailRecovery,
   onOpenIaSwitcher,
@@ -329,6 +335,19 @@ export function PersonaEditor({
                 />
               </div>
 
+              <div className="mt-3">
+                <UniquePatternPolicyBox
+                  accountLabel={
+                    userProfile
+                      ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                      : 'Sessão local'
+                  }
+                  lockConfig={lockConfig}
+                  compact
+                  onOpenDefaultPatternSettings={onOpenPatternSettings}
+                />
+              </div>
+
               {userProfile ? (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1 tabular-nums">
                   <div className="font-semibold text-slate-900">
@@ -351,10 +370,18 @@ export function PersonaEditor({
               <div className="mt-4 flex flex-col gap-2.5">
                 <button
                   type="button"
-                  onClick={onOpenEmailRecovery}
+                  onClick={onOpenPatternSettings}
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
                   <KeyRound className="h-4 w-4" aria-hidden="true" />
+                  <span>Fazer novo padrão (Configurações Padrões)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenEmailRecovery}
+                  className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <Mail className="h-4 w-4 text-blue-700" aria-hidden="true" />
                   <span>Mudar senha e padrão via e-mail</span>
                 </button>
                 <button
@@ -370,7 +397,7 @@ export function PersonaEditor({
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
                   <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                  <span>Redefinir padrão e digital</span>
+                  <span>Redefinir padrão e digital no bloqueio</span>
                 </button>
                 <button
                   type="button"

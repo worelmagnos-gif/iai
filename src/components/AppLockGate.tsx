@@ -38,6 +38,7 @@ import { formatCpf, isValidCpf, normalizeCpf } from '../utils/cpf';
 import type { AuthModalMode } from './AuthModal';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
+import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 interface AppLockGateProps {
   existingConfig: AccessLockConfig | null;
@@ -610,6 +611,14 @@ export function AppLockGate({
                 </button>
               </div>
             )}
+
+            <div className="mt-4">
+              <UniquePatternPolicyBox
+                accountLabel={activeLabel}
+                lockConfig={existingConfig}
+                compact
+              />
+            </div>
           </>
         )}
 

@@ -10,6 +10,7 @@ import { ContactsHubPanel } from './components/ContactsHubPanel';
 import { ExitAppBalloon } from './components/ExitAppBalloon';
 import { NetworkFeedView, type NetworkComposerPrefill } from './components/NetworkFeedView';
 import { PersonaEditor } from './components/PersonaEditor';
+import { PublicCulturalActivitiesView } from './components/PublicCulturalActivitiesView';
 import { RegionalGpsMapView } from './components/RegionalGpsMapView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
@@ -192,6 +193,7 @@ export default function App() {
   const [networkPrefill, setNetworkPrefill] = useState<NetworkComposerPrefill | null>(null);
   const [focusedNetworkPost, setFocusedNetworkPost] = useState<NetworkPost | null>(null);
   const [requestedGpsCategory, setRequestedGpsCategory] = useState<string | null>(null);
+  const [focusPatternSection, setFocusPatternSection] = useState(false);
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -983,6 +985,7 @@ export default function App() {
                   { id: 'network', label: 'Rede' },
                   { id: 'gps', label: 'GPS 20 km' },
                   { id: 'activities', label: 'Atividades' },
+                  { id: 'civic_culture', label: 'Órgãos & Cultura' },
                   { id: 'business', label: 'Empresas' },
                   { id: 'persona', label: 'Persona' },
                   { id: 'settings', label: 'Configurações' },
@@ -1134,6 +1137,25 @@ export default function App() {
                 {activeTab === 'activities' && (
                   <ActivitiesView onLaunchActivityInChat={handleTestPromptInChat} />
                 )}
+                {activeTab === 'civic_culture' && (
+                  <PublicCulturalActivitiesView
+                    referenceRegion={persona.referenceRegion}
+                    userLocation={userLocation}
+                    isLocating={isLocating}
+                    lockScopeKey={effectiveLockScope}
+                    onRequestLocation={handleRequestLocation}
+                    onAskInChat={(prompt) => handleLaunchBusinessChatbot(prompt, true)}
+                    onOpenGpsCategory={(categoryId) => {
+                      setRequestedGpsCategory(categoryId);
+                      setActiveTab('gps');
+                    }}
+                    onAddContact={handleAddContact}
+                    onLaunchToNetwork={(prefill) => {
+                      setNetworkPrefill(prefill);
+                      setActiveTab('network');
+                    }}
+                  />
+                )}
                 {activeTab === 'business' && (
                   <BusinessHubView
                     contacts={contacts}
@@ -1153,9 +1175,14 @@ export default function App() {
                     persona={persona}
                     userProfile={userProfile}
                     privateDetails={privateDetails}
+                    lockConfig={lockConfig}
                     onUpdatePersona={setPersona}
                     onTestPromptInChat={handleTestPromptInChat}
                     onReconfigureLock={handleReconfigureLock}
+                    onOpenPatternSettings={() => {
+                      setFocusPatternSection(true);
+                      setActiveTab('settings');
+                    }}
                     onLockApp={handleLockApp}
                     onOpenEmailRecovery={() => handleOpenAuthModal('recover')}
                     onOpenIaSwitcher={() => handleOpenAuthModal('register')}
@@ -1168,6 +1195,8 @@ export default function App() {
                     privateDetails={privateDetails}
                     lockConfig={lockConfig}
                     lockScopeKey={effectiveLockScope}
+                    focusPatternSection={focusPatternSection}
+                    onClearFocusPatternSection={() => setFocusPatternSection(false)}
                     onUpdateLockConfig={(cfg) => setLockConfig(cfg)}
                     onUpdatePrivateDetails={(details) => setPrivateDetails(details)}
                     onOpenAuthModal={handleOpenAuthModal}

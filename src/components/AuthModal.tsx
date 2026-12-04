@@ -48,6 +48,7 @@ import { formatCpf, isValidCpf, normalizeCpf } from '../utils/cpf';
 import { formatPhoneInput, isValidE164Phone, maskPhoneDisplay, toE164Phone } from '../utils/phone';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
+import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 export type AuthModalMode = 'register' | 'login' | 'recover' | 'complete-google';
 
@@ -1029,13 +1030,18 @@ export function AuthModal({
             <div className="space-y-4">
               <div className="text-center">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Desenhe o padrão exclusivo de {aiName.trim() || fullName.trim()}
+                  Desenhe o padrão de acesso de {aiName.trim() || fullName.trim()}
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
                   Conecte pelo menos 4 pontos. Se a digital estiver disponível no dispositivo, ela
                   será vinculada ao finalizar.
                 </p>
               </div>
+
+              <UniquePatternPolicyBox
+                accountLabel={aiName.trim() || fullName.trim() || 'Nova conta'}
+                compact
+              />
 
               <PatternLockPad
                 status={patternStatus}
@@ -1044,7 +1050,9 @@ export function AuthModal({
                   resetFeedback();
                   if (nodes.length < 4) {
                     setPatternStatus('error');
-                    setAuthError({ message: 'Conecte pelo menos 4 pontos para o padrão da IA.' });
+                    setAuthError({
+                      message: 'Conecte pelo menos 4 pontos para o padrão desta conta.',
+                    });
                     return;
                   }
                   setPatternNodes(nodes);
@@ -1555,8 +1563,16 @@ export function AuthModal({
 
               <div>
                 <span className="mb-2 block text-xs font-medium text-slate-700">
-                  Desenhe o padrão exclusivo desta IA
+                  Desenhe o padrão de acesso desta conta
                 </span>
+                <div className="mb-2.5">
+                  <UniquePatternPolicyBox
+                    accountLabel={
+                      aiName.trim() || fullName.trim() || googleUserRef?.displayName || 'Nova conta'
+                    }
+                    compact
+                  />
+                </div>
                 <PatternLockPad
                   status={patternStatus}
                   disabled={isSubmitting}

@@ -26,6 +26,8 @@ interface ContactsHubPanelProps {
 const CATEGORIES = [
   'Táxis e Transporte',
   'Empresarial B2B',
+  'Órgãos Públicos',
+  'Cultura e Eventos',
   'Socorro',
   'Hospitais',
   'Farmácias',

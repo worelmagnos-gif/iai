@@ -446,6 +446,93 @@ async function startServer() {
     }
   });
 
+  app.post('/api/civic-cultural-guide', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        region?: unknown;
+        focus?: unknown;
+        dateIso?: unknown;
+        query?: unknown;
+        location?: { latitude?: unknown; longitude?: unknown };
+      };
+
+      const ai = getGenAIClient();
+      const region = typeof body.region === 'string' ? body.region.trim() : '';
+      const focus =
+        body.focus === 'orgaos_publicos' || body.focus === 'cultural' ? body.focus : 'todas';
+      const dateIso =
+        typeof body.dateIso === 'string' && body.dateIso.trim()
+          ? body.dateIso.trim()
+          : new Date().toISOString().slice(0, 10);
+      const customQuery = typeof body.query === 'string' ? body.query.trim() : '';
+
+      const lat = body.location?.latitude;
+      const lng = body.location?.longitude;
+      const hasCoords =
+        typeof lat === 'number' &&
+        typeof lng === 'number' &&
+        Number.isFinite(lat) &&
+        Number.isFinite(lng);
+
+      const locationContext = region
+        ? `na região/cidade de "${region}" (Brasil)`
+        : hasCoords
+          ? `próximo às coordenadas (${(lat as number).toFixed(4)}, ${(lng as number).toFixed(4)}) no Brasil`
+          : 'no Brasil (principais capitais e programas nacionais/estaduais)';
+
+      const focusInstruction =
+        focus === 'orgaos_publicos'
+          ? 'Foque em atividades, mutirões e serviços de órgãos públicos (Poupatempo/SAC, Defensoria Pública, CRAS, UBS/vacinação, SINE, Procon, Receita Federal).'
+          : focus === 'cultural'
+            ? 'Foque em atividades culturais gratuitas ou populares (museus, bibliotecas, teatros, centros culturais, exposições, música e cinema).'
+            : 'Inclua tanto atividades e atendimentos de órgãos públicos quanto atividades culturais abertas ao público.';
+
+      const prompt = [
+        `Data de referência: ${dateIso}.`,
+        `Pesquise e organize em português do Brasil ${locationContext}.`,
+        focusInstruction,
+        customQuery ? `Tema específico solicitado pelo usuário: "${customQuery}".` : '',
+        'Estruture a resposta de forma objetiva em 3 blocos curtos:',
+        '1. Dica de Evento do Dia (1 destaque principal para hoje com local/órgão, horário típico ou como conferir e por que vale participar).',
+        '2. Atividades de Órgãos Públicos (até 3 serviços ou mutirões úteis em andamento).',
+        '3. Atividades Culturais (até 3 opções culturais abertas ou gratuitas).',
+        'Não invente horários ou endereços específicos que não constem nas fontes encontradas; quando variar por unidade, indique como confirmar no portal oficial.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        })
+      );
+
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      const groundingLinks = extractGroundingLinks(groundingChunks);
+
+      res.json({
+        summaryText: response.text ?? '',
+        groundingLinks,
+        generatedAt: new Date().toISOString(),
+        dateIso,
+      });
+    } catch (err: unknown) {
+      const errorObj = err as { status?: number; message?: string };
+      const status =
+        typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
+      const rawMessage =
+        errorObj?.message || 'Erro ao buscar agenda de órgãos públicos e eventos culturais.';
+      res.status(status).json({ error: rawMessage });
+    }
+  });
+
   async function runGit(cwd: string, args: string[]) {
     return execFileAsync('git', ['-c', `safe.directory=${cwd}`, ...args], { cwd });
   }

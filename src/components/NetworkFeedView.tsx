@@ -76,6 +76,8 @@ interface NetworkFeedViewProps {
 
 const NETWORK_CATEGORIES = [
   'Empresarial B2B',
+  'Órgãos Públicos',
+  'Cultura e Eventos',
   'Serviços Gerais',
   'Comunidade / Grupo',
   'Abastecimento',

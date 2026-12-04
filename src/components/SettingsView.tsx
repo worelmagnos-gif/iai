@@ -25,6 +25,7 @@ import {
   generateSaltHex,
   hashPattern,
   isPlatformBiometricsSupported,
+  matchesCurrentAccountPattern,
   saveAccessLockConfig,
   type AccessLockConfig,
 } from '../services/accessLockService';
@@ -52,6 +53,7 @@ import { formatPhoneInput, maskPhoneDisplay } from '../utils/phone';
 import type { AuthModalMode } from './AuthModal';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
+import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 type SettingsMsgState = {
   type: 'ok' | 'err';
@@ -87,6 +89,8 @@ interface SettingsViewProps {
   privateDetails: UserPrivateDetails | null;
   lockConfig: AccessLockConfig | null;
   lockScopeKey: string;
+  focusPatternSection?: boolean;
+  onClearFocusPatternSection?: () => void;
   onUpdateLockConfig: (cfg: AccessLockConfig) => void;
   onUpdatePrivateDetails: (details: UserPrivateDetails) => void;
   onOpenAuthModal: (mode: AuthModalMode) => void;
@@ -99,6 +103,8 @@ export function SettingsView({
   privateDetails,
   lockConfig,
   lockScopeKey,
+  focusPatternSection = false,
+  onClearFocusPatternSection,
   onUpdateLockConfig,
   onUpdatePrivateDetails,
   onOpenAuthModal,
@@ -167,6 +173,13 @@ export function SettingsView({
   });
 
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+  const patternSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!focusPatternSection) return;
+    patternSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    onClearFocusPatternSection?.();
+  }, [focusPatternSection, onClearFocusPatternSection]);
 
   useEffect(() => {
     setEmailInput(privateDetails?.connectedEmail ?? '');
@@ -213,7 +226,7 @@ export function SettingsView({
     setPatternMsg(null);
   };
 
-  const handlePatternComplete = (nodes: number[]) => {
+  const handlePatternComplete = async (nodes: number[]) => {
     setPatternMsg(null);
     if (nodes.length < 4) {
       setPatternStatus('error');
@@ -223,6 +236,17 @@ export function SettingsView({
     }
 
     if (patternStage === 'draw-1') {
+      const sameAsCurrent = await matchesCurrentAccountPattern(nodes, lockConfig);
+      if (sameAsCurrent) {
+        setPatternStatus('error');
+        setPatternMsg({
+          type: 'err',
+          text: 'Você desenhou o padrão atual deste mesmo CPF. Para fazer um novo padrão, desenhe um caminho diferente.',
+        });
+        setTimeout(() => setPatternStatus('idle'), 700);
+        return;
+      }
+
       setFirstPattern(nodes);
       setPatternStatus('verified');
       setTimeout(() => {
@@ -753,10 +777,10 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
           <div>
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
-              Configurações de Segurança
+              Configurações Padrões e Segurança
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Altere o padrão, a senha, a conexão via Gmail, telefone e recuperador GitHub.
+              Crie um novo padrão único para esta conta, altere a senha e gerencie Gmail, telefone e GitHub.
             </p>
           </div>
           <button
@@ -772,11 +796,15 @@ export function SettingsView({
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           {/* Coluna Esquerda: Padrão e Digital */}
           <div className="space-y-5 lg:col-span-6">
-            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <section
+              ref={patternSectionRef}
+              id="config-padrao-unico"
+              className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+            >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
-                    Alterar Padrão de Acesso (Grade 3×3)
+                    Configurações Padrões — Novo Padrão Único da Conta (Grade 3×3)
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                     {userProfile
@@ -786,6 +814,17 @@ export function SettingsView({
                 </div>
                 <ShieldCheck className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
               </div>
+
+              <UniquePatternPolicyBox
+                accountLabel={
+                  userProfile
+                    ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                    : 'Sessão local neste dispositivo'
+                }
+                lockConfig={lockConfig}
+                insideDefaultSettings
+                compact
+              />
 
               {patternMsg && (
                 <div
@@ -816,15 +855,15 @@ export function SettingsView({
                   {confirmedPattern.length >= 4
                     ? 'Novo padrão confirmado. Clique em Salvar novo padrão.'
                     : patternStage === 'draw-1'
-                      ? '1. Desenhe o novo padrão (mínimo 4 pontos)'
-                      : '2. Desenhe novamente para confirmar'}
+                      ? '1. Desenhe o novo padrão desta conta/CPF (mínimo 4 pontos)'
+                      : '2. Desenhe novamente para confirmar o novo padrão'}
                 </p>
               </div>
 
               <PatternLockPad
                 status={patternStatus}
                 disabled={isSavingPattern}
-                onComplete={handlePatternComplete}
+                onComplete={(nodes) => void handlePatternComplete(nodes)}
               />
 
               <div className="flex items-center gap-2.5 pt-1">

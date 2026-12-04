@@ -135,6 +135,14 @@ export async function verifyPatternNodes(
   return candidate === config.patternHash;
 }
 
+export async function matchesCurrentAccountPattern(
+  nodes: number[],
+  config: AccessLockConfig | null | undefined
+): Promise<boolean> {
+  if (!config?.enabled || !config.patternHash || !config.patternSalt) return false;
+  return verifyPatternNodes(nodes, config);
+}
+
 export async function isPlatformBiometricsSupported(): Promise<boolean> {
   if (
     typeof window === 'undefined' ||
