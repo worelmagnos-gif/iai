@@ -761,6 +761,32 @@ export function AuthModal({
                       </a>
                     </div>
                   )}
+                  {authError.isUnauthorizedDomain && authError.consoleAuthSettingsUrl && (
+                    <div className="mt-2 space-y-1.5 text-amber-900">
+                      <p>
+                        No Firebase Console: <strong>Authentication</strong> →{' '}
+                        <strong>Settings</strong> → <strong>Authorized domains</strong> → clique em{' '}
+                        <strong>Add domain</strong> e adicione{' '}
+                        {authError.unauthorizedHost ? (
+                          <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
+                            {authError.unauthorizedHost}
+                          </code>
+                        ) : (
+                          'este domínio'
+                        )}
+                        .
+                      </p>
+                      <a
+                        href={authError.consoleAuthSettingsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-blue-700 underline hover:text-blue-800"
+                      >
+                        <span>Abrir domínios autorizados no Firebase Console</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -13,6 +13,7 @@ import {
   RotateCcw,
   ShieldCheck,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { SavedIaSummary, UserPrivateDetails, UserProfile } from '../types';
@@ -44,6 +45,8 @@ interface AppLockGateProps {
   savedIaList: SavedIaSummary[];
   userDisplayName?: string;
   isReconfiguring?: boolean;
+  exitNotice?: string | null;
+  onDismissExitNotice?: () => void;
   onSelectIaScope: (scopeKey: string) => void;
   onOpenAuthModal: (mode: AuthModalMode) => void;
   onCancelReconfigure?: () => void;
@@ -64,6 +67,8 @@ export function AppLockGate({
   savedIaList,
   userDisplayName,
   isReconfiguring = false,
+  exitNotice = null,
+  onDismissExitNotice,
   onSelectIaScope,
   onOpenAuthModal,
   onCancelReconfigure,
@@ -369,6 +374,28 @@ export function AppLockGate({
           <ShieldCheck className="h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" />
         </div>
 
+        {exitNotice && !isReconfiguring && (
+          <div
+            role="status"
+            className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-950"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <span className="font-medium">{exitNotice}</span>
+            </div>
+            {onDismissExitNotice && (
+              <button
+                type="button"
+                onClick={onDismissExitNotice}
+                aria-label="Fechar aviso de saída"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-emerald-700 hover:bg-emerald-100"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+
         {!isReconfiguring && (
           <div
             className="mt-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1"
@@ -613,6 +640,31 @@ export function AppLockGate({
                           className="inline-flex items-center gap-1 font-semibold text-blue-700 underline hover:text-blue-800"
                         >
                           <span>Abrir provedores no Firebase Console</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      </div>
+                    )}
+                    {cpfAuthError.isUnauthorizedDomain && cpfAuthError.consoleAuthSettingsUrl && (
+                      <div className="mt-2 space-y-1.5 text-amber-900">
+                        <p>
+                          No Firebase Console: <strong>Authentication</strong> →{' '}
+                          <strong>Settings</strong> → <strong>Authorized domains</strong> → adicione{' '}
+                          {cpfAuthError.unauthorizedHost ? (
+                            <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
+                              {cpfAuthError.unauthorizedHost}
+                            </code>
+                          ) : (
+                            'este domínio'
+                          )}
+                          .
+                        </p>
+                        <a
+                          href={cpfAuthError.consoleAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-blue-700 underline hover:text-blue-800"
+                        >
+                          <span>Abrir domínios autorizados no Firebase Console</span>
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
                       </div>

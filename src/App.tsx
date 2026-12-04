@@ -7,6 +7,7 @@ import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ContactsHubPanel } from './components/ContactsHubPanel';
+import { ExitAppBalloon } from './components/ExitAppBalloon';
 import { NetworkFeedView, type NetworkComposerPrefill } from './components/NetworkFeedView';
 import { PersonaEditor } from './components/PersonaEditor';
 import { RegionalGpsMapView } from './components/RegionalGpsMapView';
@@ -173,6 +174,7 @@ export default function App() {
   );
   const [isAppUnlocked, setIsAppUnlocked] = useState(false);
   const [isReconfiguringLock, setIsReconfiguringLock] = useState(false);
+  const [exitNotice, setExitNotice] = useState<string | null>(null);
 
   const [activeId, setActiveId] = useState<string>(() => localConversations[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
@@ -842,6 +844,7 @@ export default function App() {
       );
       if (options?.unlockImmediately) {
         setIsReconfiguringLock(false);
+        setExitNotice(null);
         setIsAppUnlocked(true);
       }
     },
@@ -859,14 +862,22 @@ export default function App() {
     [authUser]
   );
 
-  const handleSignOut = useCallback(() => {
-    void logoutUser();
-  }, []);
+  const handleExitApp = useCallback(async () => {
+    if (authUser) {
+      await logoutUser();
+    }
+    setSidebarOpen(false);
+    setHubOpen(false);
+    setIsReconfiguringLock(false);
+    setIsAppUnlocked(false);
+    setExitNotice('Você saiu do IAI Magnos com segurança.');
+  }, [authUser]);
 
   const handleLockApp = useCallback(() => {
     const scope = authUser?.uid || lockScopeKey;
     setLockScopeKey(scope);
     setLockConfig(loadAccessLockConfig(scope));
+    setExitNotice(null);
     setIsReconfiguringLock(false);
     setIsAppUnlocked(false);
   }, [authUser, lockScopeKey]);
@@ -920,6 +931,8 @@ export default function App() {
           savedIaList={savedIaList}
           userDisplayName={userProfile?.aiName || userProfile?.fullName || persona.userName}
           isReconfiguring={isReconfiguringLock}
+          exitNotice={exitNotice}
+          onDismissExitNotice={() => setExitNotice(null)}
           onSelectIaScope={handleSelectIaScope}
           onOpenAuthModal={handleOpenAuthModal}
           onCancelReconfigure={() => setIsReconfiguringLock(false)}
@@ -928,6 +941,7 @@ export default function App() {
           }}
           onUnlocked={(cfg) => {
             setLockConfig(cfg);
+            setExitNotice(null);
             setIsReconfiguringLock(false);
             setIsAppUnlocked(true);
           }}
@@ -992,7 +1006,7 @@ export default function App() {
               })}
             </nav>
 
-            <div className="flex items-center shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleNewConversation}
@@ -1002,6 +1016,16 @@ export default function App() {
                 <span className="hidden sm:inline">Nova Conversa</span>
                 <span className="sm:hidden">Nova</span>
               </button>
+              <ExitAppBalloon
+                activeLabel={
+                  userProfile
+                    ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                    : persona.userName || 'Sessão local'
+                }
+                isSignedIn={Boolean(authUser)}
+                onExitApp={handleExitApp}
+                onLockOnly={handleLockApp}
+              />
             </div>
           </header>
 
@@ -1022,7 +1046,7 @@ export default function App() {
               onDeleteConversation={handleDeleteConversation}
               onOpenPersona={() => setActiveTab('persona')}
               onOpenAuthModal={handleOpenAuthModal}
-              onSignOut={handleSignOut}
+              onSignOut={() => void handleExitApp()}
               onLockApp={handleLockApp}
             />
 

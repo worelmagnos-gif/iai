@@ -53,6 +53,17 @@ export interface AuthActionError {
   isProviderDisabled?: boolean;
   disabledProviderHint?: 'email' | 'phone' | 'google' | 'github';
   consoleProvidersUrl?: string;
+  isUnauthorizedDomain?: boolean;
+  consoleAuthSettingsUrl?: string;
+  unauthorizedHost?: string;
+}
+
+export function getFirebaseAuthProvidersUrl(): string {
+  return `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
+}
+
+export function getFirebaseAuthSettingsUrl(): string {
+  return `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
 }
 
 export function mapAuthError(error: unknown): AuthActionError {
@@ -61,8 +72,20 @@ export function mapAuthError(error: unknown): AuthActionError {
       ? String((error as { code?: unknown }).code)
       : '';
 
-  const providersUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
+  const providersUrl = getFirebaseAuthProvidersUrl();
+  const authSettingsUrl = getFirebaseAuthSettingsUrl();
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      message: currentHost
+        ? `O domínio atual (${currentHost}) não está autorizado no Firebase Authentication deste projeto.`
+        : 'Este domínio não está autorizado no Firebase Authentication deste projeto.',
+      isUnauthorizedDomain: true,
+      consoleAuthSettingsUrl: authSettingsUrl,
+      unauthorizedHost: currentHost || undefined,
+    };
+  }
   if (code === 'auth/operation-not-allowed') {
     return {
       message:
@@ -109,8 +132,12 @@ export function mapAuthError(error: unknown): AuthActionError {
   }
   if (code === 'auth/captcha-check-failed' || code === 'auth/invalid-app-credential') {
     return {
-      message:
-        'A verificação reCAPTCHA não pôde ser concluída nesta janela. Confira os domínios autorizados no Firebase Console.',
+      message: currentHost
+        ? `A verificação reCAPTCHA falhou. Confira se o domínio ${currentHost} está em Authentication > Settings > Authorized domains.`
+        : 'A verificação reCAPTCHA não pôde ser concluída nesta janela. Confira os domínios autorizados no Firebase Console.',
+      isUnauthorizedDomain: true,
+      consoleAuthSettingsUrl: authSettingsUrl,
+      unauthorizedHost: currentHost || undefined,
     };
   }
   if (code === 'auth/email-already-in-use') {

@@ -1,11 +1,14 @@
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
   Fingerprint,
   GitBranch,
+  Globe,
   KeyRound,
   Lock,
   Mail,
@@ -32,6 +35,7 @@ import {
   connectGithubToCurrentIa,
   connectGoogleEmailToCurrentIa,
   createPhoneRecaptcha,
+  getFirebaseAuthSettingsUrl,
   mapAuthError,
   reauthenticateViaCurrentPassword,
   reauthenticateViaGithub,
@@ -47,6 +51,34 @@ import {
 import { formatPhoneInput, maskPhoneDisplay } from '../utils/phone';
 import type { AuthModalMode } from './AuthModal';
 import { PatternLockPad } from './PatternLockPad';
+
+type SettingsMsgState = {
+  type: 'ok' | 'err';
+  text: string;
+  consoleUrl?: string;
+  consoleLabel?: string;
+};
+
+function toConsoleErrorMsg(err: unknown): SettingsMsgState {
+  const mapped: AuthActionError = mapAuthError(err);
+  if (mapped.isUnauthorizedDomain && mapped.consoleAuthSettingsUrl) {
+    return {
+      type: 'err',
+      text: mapped.message,
+      consoleUrl: mapped.consoleAuthSettingsUrl,
+      consoleLabel: 'Abrir domínios autorizados no Firebase Console',
+    };
+  }
+  if (mapped.isProviderDisabled && mapped.consoleProvidersUrl) {
+    return {
+      type: 'err',
+      text: mapped.message,
+      consoleUrl: mapped.consoleProvidersUrl,
+      consoleLabel: 'Abrir provedores no Firebase Console',
+    };
+  }
+  return { type: 'err', text: mapped.message };
+}
 
 interface SettingsViewProps {
   authUser: FirebaseUser | null;
@@ -93,11 +125,7 @@ export function SettingsView({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
   const [reauthConfirmed, setReauthConfirmed] = useState(false);
-  const [passwordMsg, setPasswordMsg] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-    consoleUrl?: string;
-  } | null>(null);
+  const [passwordMsg, setPasswordMsg] = useState<SettingsMsgState | null>(null);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
 
   // Phone OTP for password reauth
@@ -107,7 +135,7 @@ export function SettingsView({
 
   // Gmail connection state
   const [emailInput, setEmailInput] = useState(privateDetails?.connectedEmail ?? '');
-  const [emailMsg, setEmailMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [emailMsg, setEmailMsg] = useState<SettingsMsgState | null>(null);
   const [isSavingEmail, setIsSavingEmail] = useState(false);
 
   // Recovery Phone link state
@@ -115,21 +143,27 @@ export function SettingsView({
   const [phoneOtpCode, setPhoneOtpCode] = useState('');
   const [phoneConfirmResult, setPhoneConfirmResult] = useState<ConfirmationResult | null>(null);
   const [pendingPhoneE164, setPendingPhoneE164] = useState('');
-  const [phoneMsg, setPhoneMsg] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-    consoleUrl?: string;
-  } | null>(null);
+  const [phoneMsg, setPhoneMsg] = useState<SettingsMsgState | null>(null);
   const [isSavingPhone, setIsSavingPhone] = useState(false);
 
   // GitHub recovery connection state
   const [githubInput, setGithubInput] = useState(privateDetails?.connectedGithub ?? '');
-  const [githubMsg, setGithubMsg] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-    consoleUrl?: string;
-  } | null>(null);
+  const [githubMsg, setGithubMsg] = useState<SettingsMsgState | null>(null);
   const [isSavingGithub, setIsSavingGithub] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+  const [customDomainInput, setCustomDomainInput] = useState('');
+  const [customDomains, setCustomDomains] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('iai_custom_auth_domains');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
 
@@ -337,7 +371,7 @@ export function SettingsView({
         text: `Gmail ${res.connectedEmail} conectado e verificado nesta IA.`,
       });
     } catch (err) {
-      setEmailMsg({ type: 'err', text: mapAuthError(err).message });
+      setEmailMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingEmail(false);
     }
@@ -377,12 +411,7 @@ export function SettingsView({
         text: `Código SMS enviado para ${maskPhoneDisplay(e164)}. Digite os 6 dígitos abaixo.`,
       });
     } catch (err) {
-      const mapped: AuthActionError = mapAuthError(err);
-      setPhoneMsg({
-        type: 'err',
-        text: mapped.message,
-        consoleUrl: mapped.isProviderDisabled ? mapped.consoleProvidersUrl : undefined,
-      });
+      setPhoneMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingPhone(false);
     }
@@ -467,7 +496,7 @@ export function SettingsView({
         });
       }
     } catch (err) {
-      setPasswordMsg({ type: 'err', text: mapAuthError(err).message });
+      setPasswordMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingPassword(false);
     }
@@ -485,12 +514,7 @@ export function SettingsView({
         text: `Código SMS enviado para ${maskPhoneDisplay(e164)}. Confirme os 6 dígitos.`,
       });
     } catch (err) {
-      const mapped = mapAuthError(err);
-      setPasswordMsg({
-        type: 'err',
-        text: mapped.message,
-        consoleUrl: mapped.isProviderDisabled ? mapped.consoleProvidersUrl : undefined,
-      });
+      setPasswordMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingPassword(false);
     }
@@ -533,12 +557,7 @@ export function SettingsView({
         text: `GitHub ${res.connectedGithub} conectado e verificado como recuperador desta IA.`,
       });
     } catch (err) {
-      const mapped = mapAuthError(err);
-      setGithubMsg({
-        type: 'err',
-        text: mapped.message,
-        consoleUrl: mapped.isProviderDisabled ? mapped.consoleProvidersUrl : undefined,
-      });
+      setGithubMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingGithub(false);
     }
@@ -595,12 +614,7 @@ export function SettingsView({
         });
       }
     } catch (err) {
-      const mapped = mapAuthError(err);
-      setPasswordMsg({
-        type: 'err',
-        text: mapped.message,
-        consoleUrl: mapped.isProviderDisabled ? mapped.consoleProvidersUrl : undefined,
-      });
+      setPasswordMsg(toConsoleErrorMsg(err));
     } finally {
       setIsSavingPassword(false);
     }
@@ -669,6 +683,67 @@ export function SettingsView({
     authUser?.providerData.some((p) => p.providerId === 'github.com') ||
       privateDetails?.githubVerifiedLinked
   );
+
+  const DEV_APP_DOMAIN = 'ais-dev-24pzitto6hxdhjfzllr7ep-781905070963.us-west2.run.app';
+  const SHARED_APP_DOMAIN = 'ais-pre-24pzitto6hxdhjfzllr7ep-781905070963.us-west2.run.app';
+  const activeHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const companionHost = activeHost.startsWith('ais-dev-')
+    ? activeHost.replace(/^ais-dev-/, 'ais-pre-')
+    : activeHost.startsWith('ais-pre-')
+      ? activeHost.replace(/^ais-pre-/, 'ais-dev-')
+      : '';
+  const domainsToAuthorize = Array.from(
+    new Set(
+      [DEV_APP_DOMAIN, SHARED_APP_DOMAIN, activeHost, companionHost, ...customDomains].filter(
+        (host) => Boolean(host)
+      )
+    )
+  );
+  const authSettingsUrl = getFirebaseAuthSettingsUrl();
+
+  const handleCopyDomain = (domain: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(domain).then(() => {
+        setCopiedDomain(domain);
+        window.setTimeout(() => {
+          setCopiedDomain((prev) => (prev === domain ? null : prev));
+        }, 2000);
+      });
+    }
+  };
+
+  const handleAddCustomDomain = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = customDomainInput
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '');
+    if (!cleaned || !/^[a-z0-9.-]+$/.test(cleaned)) return;
+    setCustomDomains((prev) => {
+      if (prev.includes(cleaned)) return prev;
+      const next = [...prev, cleaned];
+      try {
+        window.localStorage.setItem('iai_custom_auth_domains', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    setCustomDomainInput('');
+  };
+
+  const handleRemoveCustomDomain = (domain: string) => {
+    setCustomDomains((prev) => {
+      const next = prev.filter((item) => item !== domain);
+      try {
+        window.localStorage.setItem('iai_custom_auth_domains', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-8 sm:py-8">
@@ -841,13 +916,26 @@ export function SettingsView({
                   {emailMsg && (
                     <div
                       role={emailMsg.type === 'err' ? 'alert' : 'status'}
-                      className={`rounded-lg border p-3 text-xs ${
+                      className={`rounded-lg border p-3 text-xs leading-relaxed ${
                         emailMsg.type === 'ok'
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
                           : 'border-amber-200 bg-amber-50 text-amber-950'
                       }`}
                     >
-                      {emailMsg.text}
+                      <p>{emailMsg.text}</p>
+                      {emailMsg.consoleUrl && (
+                        <a
+                          href={emailMsg.consoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1.5 inline-flex items-center gap-1 font-semibold text-blue-700 underline"
+                        >
+                          <span>
+                            {emailMsg.consoleLabel || 'Abrir configurações no Firebase Console'}
+                          </span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
                     </div>
                   )}
 
@@ -912,7 +1000,9 @@ export function SettingsView({
                             rel="noopener noreferrer"
                             className="mt-1.5 inline-flex items-center gap-1 font-semibold text-blue-700 underline"
                           >
-                            <span>Ativar Telefone no Firebase Console</span>
+                            <span>
+                              {phoneMsg.consoleLabel || 'Ativar Telefone no Firebase Console'}
+                            </span>
                             <ExternalLink className="h-3 w-3" aria-hidden="true" />
                           </a>
                         )}
@@ -1005,7 +1095,9 @@ export function SettingsView({
                             rel="noopener noreferrer"
                             className="mt-1.5 inline-flex items-center gap-1 font-semibold text-blue-700 underline"
                           >
-                            <span>Ativar GitHub no Firebase Console</span>
+                            <span>
+                              {githubMsg.consoleLabel || 'Ativar GitHub no Firebase Console'}
+                            </span>
                             <ExternalLink className="h-3 w-3" aria-hidden="true" />
                           </a>
                         )}
@@ -1138,7 +1230,9 @@ export function SettingsView({
                           rel="noopener noreferrer"
                           className="mt-1.5 inline-flex items-center gap-1 font-semibold text-blue-700 underline"
                         >
-                          <span>Abrir provedores no Firebase Console</span>
+                          <span>
+                            {passwordMsg.consoleLabel || 'Abrir provedores no Firebase Console'}
+                          </span>
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
                       )}
@@ -1353,6 +1447,118 @@ export function SettingsView({
                 </div>
               </section>
             )}
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Domínios Autorizados (Firebase Auth)
+                  </h2>
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+                    Para publicar e autenticar via Gmail, GitHub ou SMS sem erro de domínio,
+                    adicione os domínios abaixo no Firebase Console em{' '}
+                    <strong className="font-medium text-slate-700">
+                      Authentication → Settings → Authorized domains
+                    </strong>
+                    .
+                  </p>
+                </div>
+                <Globe className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+              </div>
+
+              {domainsToAuthorize.length > 0 && (
+                <div className="space-y-2">
+                  {domainsToAuthorize.map((domain) => {
+                    const isCustom = customDomains.includes(domain);
+                    const label =
+                      domain === DEV_APP_DOMAIN
+                        ? 'Domínio do app (Desenvolvimento)'
+                        : domain === SHARED_APP_DOMAIN
+                          ? 'Domínio do app (Publicado / Compartilhado)'
+                          : domain === activeHost
+                            ? 'Domínio ativo desta janela'
+                            : isCustom
+                              ? 'Domínio personalizado'
+                              : 'Domínio compartilhado / publicado';
+                    return (
+                      <div
+                        key={domain}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-slate-500">
+                            {label}
+                            {domain === activeHost &&
+                              (domain === DEV_APP_DOMAIN || domain === SHARED_APP_DOMAIN) &&
+                              ' · ativo agora'}
+                          </div>
+                          <code className="block truncate font-mono text-xs text-slate-900">
+                            {domain}
+                          </code>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyDomain(domain)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            {copiedDomain === domain ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                                <span className="text-emerald-700">Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Copiar</span>
+                              </>
+                            )}
+                          </button>
+                          {isCustom &&
+                            domain !== DEV_APP_DOMAIN &&
+                            domain !== SHARED_APP_DOMAIN && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomDomain(domain)}
+                                className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                aria-label={`Remover domínio ${domain}`}
+                              >
+                                ×
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <form onSubmit={handleAddCustomDomain} className="flex gap-2">
+                <input
+                  type="text"
+                  value={customDomainInput}
+                  onChange={(e) => setCustomDomainInput(e.target.value)}
+                  placeholder="Adicionar outro domínio (ex.: app.seudominio.com)"
+                  className="flex-1 min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Adicionar
+                </button>
+              </form>
+
+              <a
+                href={authSettingsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+              >
+                <span>Abrir Domínios Autorizados no Firebase Console</span>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </section>
           </div>
         </div>
       </div>
