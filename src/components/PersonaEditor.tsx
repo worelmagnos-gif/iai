@@ -1,6 +1,7 @@
 import { Fingerprint, KeyRound, Lock, Mail, Play, RotateCcw } from 'lucide-react';
 import { DEFAULT_PERSONA_CONFIG } from '../types';
 import type { PersonaConfig, UserPrivateDetails, UserProfile } from '../types';
+import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 
 interface PersonaEditorProps {
   persona: PersonaConfig;
@@ -314,18 +315,26 @@ export function PersonaEditor({
 
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-900">
-                Credenciais desta IA, Padrão e E-mail
+                Credenciais desta IA, Padrão e CPF
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                Cada IA possui seu próprio CPF, senha e padrão 3×3 (com digital quando disponível).
+                Apenas 1 IA por CPF oficial do Governo Federal, protegida por senha e padrão 3×3 (com digital quando disponível).
               </p>
+
+              <div className="mt-3">
+                <FederalCpfPolicyBox
+                  cpfMasked={userProfile?.cpfMasked}
+                  aiName={userProfile?.aiName || userProfile?.fullName}
+                  compact
+                />
+              </div>
 
               {userProfile ? (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1 tabular-nums">
                   <div className="font-semibold text-slate-900">
                     {userProfile.aiName || userProfile.fullName}
                   </div>
-                  <div>CPF: {userProfile.cpfMasked}</div>
+                  <div>CPF (Governo Federal): {userProfile.cpfMasked}</div>
                   <div className="flex items-center gap-1.5 text-slate-600">
                     <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
                     <span className="truncate">
@@ -335,7 +344,7 @@ export function PersonaEditor({
                 </div>
               ) : (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-                  Sessão local ativa. Crie ou acesse uma IA com CPF para sincronizar senha, padrão e e-mail.
+                  Sessão local ativa. Cadastre ou acesse sua IA única com seu CPF oficial do Governo Federal.
                 </div>
               )}
 
@@ -353,7 +362,7 @@ export function PersonaEditor({
                   onClick={onOpenIaSwitcher}
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
-                  <span>Criar ou alternar IA (CPF próprio)</span>
+                  <span>Entrar ou cadastrar com CPF (Governo Federal)</span>
                 </button>
                 <button
                   type="button"

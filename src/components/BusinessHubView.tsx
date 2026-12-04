@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   Building2,
+  CarTaxiFront,
   ExternalLink,
   MessageSquare,
   Phone,
@@ -20,9 +21,11 @@ interface BusinessHubViewProps {
   onDeleteContact: (id: string) => void;
   onLaunchBusinessChatbot: (prompt: string, preferWebSearch?: boolean) => void;
   onLaunchToNetwork?: (prefill: NetworkComposerPrefill) => void;
+  onOpenGpsTaxis?: () => void;
 }
 
 const BUSINESS_CATEGORIES = [
+  'Táxis e Transporte',
   'Empresarial B2B',
   'Serviços Gerais',
   'Abastecimento',
@@ -40,6 +43,7 @@ export function BusinessHubView({
   onDeleteContact,
   onLaunchBusinessChatbot,
   onLaunchToNetwork,
+  onOpenGpsTaxis,
 }: BusinessHubViewProps) {
   const [matchQuery, setMatchQuery] = useState('');
   const [matchRole, setMatchRole] = useState<'buscar_fornecedor' | 'oferecer_servico'>(
@@ -117,6 +121,16 @@ export function BusinessHubView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenGpsTaxis && (
+              <button
+                type="button"
+                onClick={onOpenGpsTaxis}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap shrink-0"
+              >
+                <CarTaxiFront className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                <span>Táxis na Área (GPS)</span>
+              </button>
+            )}
             {onLaunchToNetwork && (
               <button
                 type="button"

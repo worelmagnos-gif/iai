@@ -1,4 +1,5 @@
 import {
+  CarTaxiFront,
   Check,
   Copy,
   ExternalLink,
@@ -19,9 +20,11 @@ interface ContactsHubPanelProps {
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onDeleteContact: (id: string) => void;
   onAskChatbotAboutContact: (entry: ContactHubEntry) => void;
+  onOpenGpsTaxis?: () => void;
 }
 
 const CATEGORIES = [
+  'Táxis e Transporte',
   'Empresarial B2B',
   'Socorro',
   'Hospitais',
@@ -50,6 +53,7 @@ export function ContactsHubPanel({
   onAddContact,
   onDeleteContact,
   onAskChatbotAboutContact,
+  onOpenGpsTaxis,
 }: ContactsHubPanelProps) {
   const [scaleFilter, setScaleFilter] = useState<'todas' | SearchScale>('todas');
   const [query, setQuery] = useState('');
@@ -201,6 +205,20 @@ export function ContactsHubPanel({
             className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
           />
         </div>
+
+        {onOpenGpsTaxis && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenGpsTaxis();
+              onClose();
+            }}
+            className="flex w-full min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+          >
+            <CarTaxiFront className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+            <span>Buscar números de táxis na área (GPS)</span>
+          </button>
+        )}
       </div>
 
       {showAddForm && (

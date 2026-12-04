@@ -46,6 +46,7 @@ import {
 } from '../services/accessLockService';
 import { formatCpf, isValidCpf, normalizeCpf } from '../utils/cpf';
 import { formatPhoneInput, isValidE164Phone, maskPhoneDisplay, toE164Phone } from '../utils/phone';
+import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
 
 export type AuthModalMode = 'register' | 'login' | 'recover' | 'complete-google';
@@ -661,15 +662,15 @@ export function AuthModal({
           <div>
             <h2 id="auth-modal-title" className="text-base font-bold text-slate-900">
               {mode === 'register'
-                ? 'Criar nova IA (CPF, Senha e Padrão)'
+                ? 'Cadastrar IA (CPF do Governo Federal)'
                 : mode === 'login'
                   ? 'Acessar IA via CPF, Gmail ou GitHub'
                   : mode === 'recover'
                     ? 'Recuperação via Gmail, Telefone ou GitHub'
-                    : 'Completar cadastro da IA com CPF e Padrão'}
+                    : 'Concluir cadastro com CPF do Governo Federal'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Cada IA tem CPF, senha, padrão, Gmail, telefone e recuperador GitHub
+              Apenas 1 IA por CPF · O CPF deve e sempre será o oficial do Governo Federal
             </p>
           </div>
           <button
@@ -697,7 +698,7 @@ export function AuthModal({
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
-              Criar IA
+              Cadastrar IA
             </button>
             <button
               type="button"
@@ -845,7 +846,7 @@ export function AuthModal({
               <div>
                 <div className="flex items-center justify-between">
                   <label htmlFor="auth-cpf-reg" className="block text-xs font-medium text-slate-700">
-                    CPF próprio da IA
+                    CPF do Governo Federal (1 IA por CPF)
                   </label>
                   {cpfReady && (
                     <span
@@ -867,6 +868,9 @@ export function AuthModal({
                   placeholder="000.000.000-00"
                   className="mt-1 w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                 />
+                <div className="mt-2">
+                  <FederalCpfPolicyBox cpfValue={cpfInput} compact />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1077,7 +1081,7 @@ export function AuthModal({
             <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-4">
               <div>
                 <label htmlFor="auth-cpf-login" className="block text-xs font-medium text-slate-700">
-                  CPF da IA
+                  CPF do Governo Federal (IA única)
                 </label>
                 <input
                   id="auth-cpf-login"
@@ -1091,6 +1095,7 @@ export function AuthModal({
                   className="mt-1 w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                 />
               </div>
+              <FederalCpfPolicyBox cpfValue={cpfInput} compact showPortalLink={false} />
 
               <div>
                 <label htmlFor="auth-pass-login" className="block text-xs font-medium text-slate-700">
@@ -1517,7 +1522,7 @@ export function AuthModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="cg-cpf" className="block text-xs font-medium text-slate-700">
-                    CPF próprio da IA
+                    CPF do Governo Federal (1 IA por CPF)
                   </label>
                   <input
                     id="cg-cpf"
@@ -1545,6 +1550,8 @@ export function AuthModal({
                   />
                 </div>
               </div>
+
+              <FederalCpfPolicyBox cpfValue={cpfInput} compact />
 
               <div>
                 <span className="mb-2 block text-xs font-medium text-slate-700">

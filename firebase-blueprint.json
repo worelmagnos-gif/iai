@@ -21,6 +21,10 @@
           "maxLength": 14,
           "pattern": "^\\*\\*\\*\\.[0-9]{3}\\.[0-9]{3}-\\*\\*$"
         },
+        "cpfOrigin": {
+          "type": "string",
+          "enum": ["governo_federal_br"]
+        },
         "accountType": {
           "type": "string",
           "enum": ["pessoa", "empresario"]
@@ -51,7 +55,7 @@
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "Isolated PII storage containing the AI account's CPF, connected email, and per-AI pattern lock hash.",
+      "description": "Isolated PII storage containing the AI account's Federal Government CPF, connected email, and per-AI pattern lock hash.",
       "type": "object",
       "properties": {
         "uid": {
@@ -64,6 +68,16 @@
           "minLength": 11,
           "maxLength": 11,
           "pattern": "^[0-9]{11}$"
+        },
+        "cpfHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "cpfOrigin": {
+          "type": "string",
+          "enum": ["governo_federal_br"]
         },
         "connectedEmail": {
           "type": "string",
@@ -363,6 +377,33 @@
         "visibility",
         "createdAt"
       ]
+    },
+    "CpfRegistryEntry": {
+      "title": "CpfRegistryEntry",
+      "description": "Immutable uniqueness registry binding one Federal Government CPF hash to a single AI account UID.",
+      "type": "object",
+      "properties": {
+        "cpfHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cpfOrigin": {
+          "type": "string",
+          "enum": ["governo_federal_br"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["cpfHash", "ownerUid", "cpfOrigin", "createdAt"]
     }
   },
   "firestore": {
@@ -372,7 +413,11 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Private PII subcollection for storing normalized CPF digits."
+      "description": "Private PII subcollection for storing normalized Federal Government CPF digits."
+    },
+    "/cpf_registry/{cpfHash}": {
+      "schema": { "$ref": "#/entities/CpfRegistryEntry" },
+      "description": "Global uniqueness lock enforcing one AI account per Federal Government CPF."
     },
     "/users/{userId}/contacts/{contactId}": {
       "schema": { "$ref": "#/entities/ContactEntry" },

@@ -1,3 +1,19 @@
+export const FEDERAL_CPF_PORTAL_URL =
+  'https://servicos.receita.fazenda.gov.br/servicos/cpf/consultasituacao/consultapublica.asp';
+
+export const FEDERAL_CPF_FISCAL_REGIONS: Record<string, string> = {
+  '1': 'DF, GO, MS, MT, TO',
+  '2': 'AC, AM, AP, PA, RO, RR',
+  '3': 'CE, MA, PI',
+  '4': 'AL, PB, PE, RN',
+  '5': 'BA, SE',
+  '6': 'MG',
+  '7': 'ES, RJ',
+  '8': 'SP',
+  '9': 'PR, SC',
+  '0': 'RS',
+};
+
 export function normalizeCpf(value: string): string {
   return value.replace(/\D/g, '').slice(0, 11);
 }
@@ -34,6 +50,15 @@ export function isValidCpf(value: string): boolean {
   return remainder === Number(digits[10]);
 }
 
+export function getCpfFiscalRegion(value: string): { code: string; states: string } | null {
+  const digits = normalizeCpf(value);
+  if (!isValidCpf(digits)) return null;
+  const code = digits[8];
+  const states = FEDERAL_CPF_FISCAL_REGIONS[code];
+  if (!states) return null;
+  return { code: code === '0' ? '10' : code, states };
+}
+
 export function maskCpf(value: string): string {
   const digits = normalizeCpf(value);
   if (digits.length !== 11) {
@@ -45,4 +70,11 @@ export function maskCpf(value: string): string {
 export function cpfToAuthEmail(cpfDigits: string): string {
   const clean = normalizeCpf(cpfDigits);
   return `${clean}@cpf.iaimagnos.app`;
+}
+
+export async function hashCpfSha256(cpfDigits: string): Promise<string> {
+  const clean = normalizeCpf(cpfDigits);
+  const encoded = new TextEncoder().encode(`iai_magnos_gov_br_cpf_v1:${clean}`);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }

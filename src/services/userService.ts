@@ -4,6 +4,7 @@ import {
   GoogleAuthProvider,
   RecaptchaVerifier,
   createUserWithEmailAndPassword,
+  deleteUser,
   getAdditionalUserInfo,
   linkWithPhoneNumber,
   linkWithPopup,
@@ -20,10 +21,16 @@ import {
   type User,
   type UserCredential,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { FIREBASE_PROJECT_ID, OperationType, auth, db, handleFirestoreError } from '../firebase';
 import type { AccountType, UserPrivateDetails, UserProfile } from '../types';
-import { cpfToAuthEmail, isValidCpf, maskCpf, normalizeCpf } from '../utils/cpf';
+import {
+  cpfToAuthEmail,
+  hashCpfSha256,
+  isValidCpf,
+  maskCpf,
+  normalizeCpf,
+} from '../utils/cpf';
 import { isValidE164Phone, toE164Phone } from '../utils/phone';
 import {
   generateSaltHex,
@@ -141,7 +148,10 @@ export function mapAuthError(error: unknown): AuthActionError {
     };
   }
   if (code === 'auth/email-already-in-use') {
-    return { message: 'Este CPF já possui uma IA cadastrada. Entre com o CPF e a senha dela.' };
+    return {
+      message:
+        'Este CPF do Governo Federal já possui uma IA vinculada (limite: apenas 1 IA por CPF). Entre com este CPF ou recupere o acesso.',
+    };
   }
   if (
     code === 'auth/invalid-credential' ||
@@ -202,6 +212,7 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
       fullName: String(data.fullName ?? ''),
       aiName: typeof data.aiName === 'string' ? data.aiName : undefined,
       cpfMasked: String(data.cpfMasked ?? '***.000.000-**'),
+      cpfOrigin: data.cpfOrigin === 'governo_federal_br' ? 'governo_federal_br' : undefined,
       accountType: data.accountType === 'empresario' ? 'empresario' : 'pessoa',
       role: 'user',
       region: typeof data.region === 'string' ? data.region : undefined,
@@ -236,9 +247,39 @@ export async function fetchUserPrivateDetails(uid: string): Promise<UserPrivateD
           ? data.digitalMethod
           : undefined,
       credentialId: typeof data.credentialId === 'string' ? data.credentialId : undefined,
+      cpfOrigin: data.cpfOrigin === 'governo_federal_br' ? 'governo_federal_br' : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function checkFederalCpfAvailability(
+  cpf: string,
+  currentUid?: string
+): Promise<{ available: boolean; cpfHash: string }> {
+  const cleanCpf = normalizeCpf(cpf);
+  if (!isValidCpf(cleanCpf)) {
+    throw new Error(
+      'CPF inválido. Informe os 11 dígitos oficiais do CPF emitido pelo Governo Federal.'
+    );
+  }
+  const cpfHash = await hashCpfSha256(cleanCpf);
+  if (!auth.currentUser) {
+    return { available: true, cpfHash };
+  }
+
+  const registryPath = `cpf_registry/${cpfHash}`;
+  try {
+    const snap = await getDoc(doc(db, 'cpf_registry', cpfHash));
+    if (!snap.exists()) {
+      return { available: true, cpfHash };
+    }
+    const existingOwner = snap.data()?.ownerUid;
+    const expectedUid = currentUid || auth.currentUser.uid;
+    return { available: existingOwner === expectedUid, cpfHash };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, registryPath);
   }
 }
 
@@ -302,10 +343,33 @@ export async function createUserProfileAndPrivateInfo(params: {
     throw new Error('Informe o nome da IA (mínimo 2 caracteres).');
   }
   if (!isValidCpf(cleanCpf)) {
-    throw new Error('CPF inválido. Verifique os 11 dígitos informados.');
+    throw new Error(
+      'CPF inválido. O CPF deve e sempre será o oficial emitido pelo Governo Federal.'
+    );
   }
   if (cleanPhone && !isValidE164Phone(cleanPhone)) {
     throw new Error('Telefone de recuperação inválido. Use DDD + número.');
+  }
+
+  const cpfHash = await hashCpfSha256(cleanCpf);
+  const registryPath = `cpf_registry/${cpfHash}`;
+  let registryAlreadyOwnedByUser = false;
+  try {
+    const existingRegistry = await getDoc(doc(db, 'cpf_registry', cpfHash));
+    if (existingRegistry.exists()) {
+      if (existingRegistry.data()?.ownerUid === params.uid) {
+        registryAlreadyOwnedByUser = true;
+      } else {
+        throw new Error(
+          'Este CPF do Governo Federal já possui uma IA vinculada. É permitida apenas 1 IA por CPF.'
+        );
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('apenas 1 IA por CPF')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, registryPath);
   }
 
   const cpfMasked = maskCpf(cleanCpf);
@@ -315,6 +379,7 @@ export async function createUserProfileAndPrivateInfo(params: {
     fullName: cleanName,
     aiName: cleanAiName,
     cpfMasked,
+    cpfOrigin: 'governo_federal_br',
     accountType: params.accountType,
     role: 'user',
     createdAt: serverTimestamp(),
@@ -322,12 +387,6 @@ export async function createUserProfileAndPrivateInfo(params: {
   };
   if (cleanRegion) {
     profilePayload.region = cleanRegion;
-  }
-
-  try {
-    await setDoc(doc(db, 'users', params.uid), profilePayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, profilePath);
   }
 
   let patternHash: string | undefined;
@@ -340,6 +399,8 @@ export async function createUserProfileAndPrivateInfo(params: {
   const privatePayload: Record<string, unknown> = {
     uid: params.uid,
     cpfDigits: cleanCpf,
+    cpfHash,
+    cpfOrigin: 'governo_federal_br',
     updatedAt: serverTimestamp(),
   };
   if (cleanEmail) {
@@ -362,11 +423,28 @@ export async function createUserProfileAndPrivateInfo(params: {
     }
   }
 
-  const privatePath = `users/${params.uid}/private/info`;
+  const batch = writeBatch(db);
+  if (!registryAlreadyOwnedByUser) {
+    batch.set(doc(db, 'cpf_registry', cpfHash), {
+      cpfHash,
+      ownerUid: params.uid,
+      cpfOrigin: 'governo_federal_br',
+      createdAt: serverTimestamp(),
+    });
+  }
+  batch.set(doc(db, 'users', params.uid), profilePayload);
+  batch.set(doc(db, 'users', params.uid, 'private', 'info'), privatePayload);
+
   try {
-    await setDoc(doc(db, 'users', params.uid, 'private', 'info'), privatePayload);
+    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, privatePath);
+    const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (rawMsg.includes('permission') || rawMsg.includes('already exists')) {
+      throw new Error(
+        'Este CPF do Governo Federal já possui uma IA vinculada ou os dados não puderam ser validados. É permitida apenas 1 IA por CPF.'
+      );
+    }
+    handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
 
   const profile: UserProfile = {
@@ -374,6 +452,7 @@ export async function createUserProfileAndPrivateInfo(params: {
     fullName: cleanName,
     aiName: cleanAiName,
     cpfMasked,
+    cpfOrigin: 'governo_federal_br',
     accountType: params.accountType,
     role: 'user',
     region: cleanRegion || undefined,
@@ -389,6 +468,7 @@ export async function createUserProfileAndPrivateInfo(params: {
     patternSalt,
     digitalMethod: patternHash ? params.digitalMethod ?? 'pattern_only' : undefined,
     credentialId: params.credentialId,
+    cpfOrigin: 'governo_federal_br',
   };
 
   syncLocalIaLockCache(profile, privateDetails);
@@ -448,23 +528,32 @@ export async function registerWithCpfAndPassword(
 
   const email = cpfToAuthEmail(cleanCpf);
   const credential = await createUserWithEmailAndPassword(auth, email, input.password);
-  await updateProfile(credential.user, { displayName: cleanAiName });
+  try {
+    await updateProfile(credential.user, { displayName: cleanAiName });
 
-  const { profile, privateDetails } = await createUserProfileAndPrivateInfo({
-    uid: credential.user.uid,
-    aiName: cleanAiName,
-    fullName: cleanName,
-    cpfDigits: cleanCpf,
-    accountType: input.accountType,
-    region: input.region,
-    connectedEmail: input.connectedEmail,
-    recoveryPhone: input.recoveryPhone,
-    patternNodes: input.patternNodes,
-    digitalMethod: input.digitalMethod,
-    credentialId: input.credentialId,
-  });
+    const { profile, privateDetails } = await createUserProfileAndPrivateInfo({
+      uid: credential.user.uid,
+      aiName: cleanAiName,
+      fullName: cleanName,
+      cpfDigits: cleanCpf,
+      accountType: input.accountType,
+      region: input.region,
+      connectedEmail: input.connectedEmail,
+      recoveryPhone: input.recoveryPhone,
+      patternNodes: input.patternNodes,
+      digitalMethod: input.digitalMethod,
+      credentialId: input.credentialId,
+    });
 
-  return { user: credential.user, profile, privateDetails };
+    return { user: credential.user, profile, privateDetails };
+  } catch (err) {
+    try {
+      await deleteUser(credential.user);
+    } catch {
+      // Ignore cleanup failure if session already ended
+    }
+    throw err;
+  }
 }
 
 export async function loginWithCpfAndPassword(

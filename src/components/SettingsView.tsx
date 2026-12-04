@@ -50,6 +50,7 @@ import {
 } from '../services/userService';
 import { formatPhoneInput, maskPhoneDisplay } from '../utils/phone';
 import type { AuthModalMode } from './AuthModal';
+import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
 
 type SettingsMsgState = {
@@ -892,6 +893,21 @@ export function SettingsView({
                 </span>
               </button>
             </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Identidade Única por CPF (Governo Federal)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Cada CPF emitido pelo Governo Federal dá direito a exatamente uma IA cadastrada.
+                </p>
+              </div>
+              <FederalCpfPolicyBox
+                cpfMasked={userProfile?.cpfMasked}
+                aiName={userProfile?.aiName || userProfile?.fullName}
+              />
+            </section>
           </div>
 
           {/* Coluna Direita: Gmail, Telefone e Senha */}
@@ -1442,7 +1458,7 @@ export function SettingsView({
                     className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                   >
                     <UserPlus className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                    <span>Criar nova IA (CPF, senha, padrão e telefone)</span>
+                    <span>Cadastrar IA única (CPF Gov. Federal, senha e padrão)</span>
                   </button>
                 </div>
               </section>

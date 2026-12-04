@@ -36,6 +36,7 @@ import {
 } from '../services/userService';
 import { formatCpf, isValidCpf, normalizeCpf } from '../utils/cpf';
 import type { AuthModalMode } from './AuthModal';
+import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { PatternLockPad } from './PatternLockPad';
 
 interface AppLockGateProps {
@@ -677,7 +678,7 @@ export function AppLockGate({
             <div>
               <div className="flex items-center justify-between">
                 <label htmlFor="gate-cpf-input" className="block text-xs font-medium text-slate-700">
-                  CPF da IA
+                  CPF do Governo Federal (1 IA por CPF)
                 </label>
                 {cpfReady && (
                   <span
@@ -769,23 +770,32 @@ export function AppLockGate({
         )}
 
         {!isReconfiguring && (
-          <div className="mt-5 border-t border-slate-200 pt-4 grid grid-cols-1 gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenAuthModal('register')}
-              className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
-            >
-              <UserPlus className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-              <span>Criar nova IA (CPF, senha e padrão)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenAuthModal('recover')}
-              className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-blue-700 hover:bg-blue-50/40"
-            >
-              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Recuperar conta via Gmail, Telefone ou GitHub</span>
-            </button>
+          <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5">
+            <FederalCpfPolicyBox
+              cpfValue={activeTab === 'cpf' ? cpfInput : undefined}
+              cpfMasked={activeTab === 'pattern' ? activeIaSummary?.cpfMasked : undefined}
+              aiName={activeIaSummary?.aiName}
+              compact
+              showPortalLink={false}
+            />
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenAuthModal('register')}
+                className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
+              >
+                <UserPlus className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>Cadastrar IA única (CPF do Governo Federal)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAuthModal('recover')}
+                className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-blue-700 hover:bg-blue-50/40"
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Recuperar conta via Gmail, Telefone ou GitHub</span>
+              </button>
+            </div>
           </div>
         )}
 

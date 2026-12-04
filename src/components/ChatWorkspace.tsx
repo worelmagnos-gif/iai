@@ -2,6 +2,7 @@ import {
   BedDouble,
   BookmarkPlus,
   Briefcase,
+  CarTaxiFront,
   Check,
   ChevronDown,
   ChevronRight,
@@ -63,6 +64,13 @@ const QUICK_SERVICE_CATEGORIES = [
     icon: Phone,
     query: 'Liste os principais telefones de emergência e contatos úteis de utilidade pública',
     requiresRegionIfNoGps: false,
+  },
+  {
+    id: 'taxis',
+    label: 'Táxis na Área',
+    icon: CarTaxiFront,
+    query: 'Busque pontos de táxi, cooperativas e centrais de rádio táxi na área com endereço e número de telefone para contato',
+    requiresRegionIfNoGps: true,
   },
   {
     id: 'socorro',

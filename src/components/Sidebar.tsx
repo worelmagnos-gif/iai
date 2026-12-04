@@ -198,19 +198,19 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => {
-                  onOpenAuthModal('register');
+                  onOpenAuthModal('login');
                   onClose();
                 }}
                 className="flex min-h-[34px] items-center justify-center rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
               >
-                Trocar / Nova IA
+                Trocar conta
               </button>
             </div>
           </div>
         ) : authUser && !userProfile ? (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
             <div className="text-xs font-medium text-amber-950">
-              Complete seu cadastro com CPF para sincronizar seus dados.
+              Informe seu CPF oficial do Governo Federal (1 IA por CPF) para sincronizar seus dados.
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -265,7 +265,7 @@ export function Sidebar({
               className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
               <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Criar conta / Entrar (CPF)</span>
+              <span>Cadastrar / Entrar (CPF Gov. Federal)</span>
             </button>
           </>
         )}

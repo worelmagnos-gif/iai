@@ -19,8 +19,10 @@ import {
   Building2,
   Bus,
   Car,
+  CarTaxiFront,
   Check,
   Compass,
+  Copy,
   Crosshair,
   ExternalLink,
   Eye,
@@ -101,6 +103,8 @@ interface RegionalGpsMapViewProps {
   locationError: string | null;
   networkPosts?: NetworkPost[];
   focusedNetworkPost?: NetworkPost | null;
+  requestedCategory?: string | null;
+  onClearRequestedCategory?: () => void;
   onClearFocusedNetworkPost?: () => void;
   onOpenNetworkLaunch?: () => void;
   onRequestLocation: () => void;
@@ -114,8 +118,17 @@ const NEARBY_CATEGORIES: Array<{
   label: string;
   hubCategory: string;
   includedPrimaryTypes: string[];
+  textQuery?: string;
   icon: typeof Hospital;
 }> = [
+  {
+    id: 'taxi',
+    label: 'Táxis na Área',
+    hubCategory: 'Táxis e Transporte',
+    includedPrimaryTypes: ['taxi_stand'],
+    textQuery: 'ponto de táxi rádio táxi cooperativa de táxi',
+    icon: CarTaxiFront,
+  },
   {
     id: 'hospital',
     label: 'Hospitais',
@@ -587,6 +600,8 @@ function RegionalGpsInner({
   locationError,
   networkPosts = [],
   focusedNetworkPost,
+  requestedCategory,
+  onClearRequestedCategory,
   onClearFocusedNetworkPost,
   onOpenNetworkLaunch,
   onRequestLocation,
@@ -621,7 +636,7 @@ function RegionalGpsInner({
   const [bicyclingEnabled, setBicyclingEnabled] = useState(false);
 
   // Places search within 20 km
-  const [activeCategory, setActiveCategory] = useState<string>('hospital');
+  const [activeCategory, setActiveCategory] = useState<string>(requestedCategory || 'hospital');
   const [customQuery, setCustomQuery] = useState('');
   const [places, setPlaces] = useState<PlaceSearchResult[]>([]);
   const [selectedPlace, setSelectedPlace] = useState<PlaceSearchResult | null>(null);
@@ -634,6 +649,7 @@ function RegionalGpsInner({
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [savedHubIds, setSavedHubIds] = useState<Record<string, boolean>>({});
+  const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
 
   // Routes API state
   const [travelMode, setTravelMode] = useState<TravelModeOption>('DRIVING');
@@ -812,24 +828,26 @@ function RegionalGpsInner({
       setIsSearchingPlaces(true);
       setSearchError(null);
 
+      const fields = [
+        'id',
+        'displayName',
+        'formattedAddress',
+        'location',
+        'primaryTypeDisplayName',
+        'nationalPhoneNumber',
+        'rating',
+        'userRatingCount',
+        'businessStatus',
+        'websiteURI',
+        'googleMapsURI',
+        'accessibilityOptions',
+        'parkingOptions',
+        'photos',
+      ];
+
       try {
-        const { places: found } = await placesLib.Place.searchNearby({
-          fields: [
-            'id',
-            'displayName',
-            'formattedAddress',
-            'location',
-            'primaryTypeDisplayName',
-            'nationalPhoneNumber',
-            'rating',
-            'userRatingCount',
-            'businessStatus',
-            'websiteURI',
-            'googleMapsURI',
-            'accessibilityOptions',
-            'parkingOptions',
-            'photos',
-          ],
+        const nearbyPromise = placesLib.Place.searchNearby({
+          fields,
           locationRestriction: {
             center: centerPoint,
             radius: clampedMeters,
@@ -842,11 +860,55 @@ function RegionalGpsInner({
           internalUsageAttributionIds: [ATTRIBUTION_ID],
         });
 
-        const parsed = found
-          .map((p) => normalizePlaceToResult(p, centerPoint, cat.hubCategory, geometryLib))
-          .filter((item): item is PlaceSearchResult => Boolean(item))
-          .filter((item) => item.distanceKm <= rKm + 0.2)
-          .sort((a, b) => a.distanceKm - b.distanceKm);
+        const textPromise = cat.textQuery
+          ? placesLib.Place.searchByText({
+              textQuery: referenceRegion.trim()
+                ? `${cat.textQuery} ${referenceRegion.trim()}`
+                : cat.textQuery,
+              fields,
+              locationBias: {
+                center: centerPoint,
+                radius: clampedMeters,
+              },
+              maxResultCount: 15,
+              language: 'pt-BR',
+              region: 'BR',
+              internalUsageAttributionIds: [ATTRIBUTION_ID],
+            })
+          : null;
+
+        const [nearbySettled, textSettled] = await Promise.allSettled([
+          nearbyPromise,
+          textPromise ?? Promise.resolve({ places: [] as google.maps.places.Place[] }),
+        ]);
+
+        if (nearbySettled.status === 'rejected' && textSettled.status === 'rejected') {
+          throw nearbySettled.reason;
+        }
+
+        const combinedRaw: google.maps.places.Place[] = [
+          ...(nearbySettled.status === 'fulfilled' ? nearbySettled.value.places : []),
+          ...(textSettled.status === 'fulfilled' ? textSettled.value.places : []),
+        ];
+
+        const deduped: Record<string, PlaceSearchResult> = {};
+        for (const rawPlace of combinedRaw) {
+          const norm = normalizePlaceToResult(rawPlace, centerPoint, cat.hubCategory, geometryLib);
+          if (!norm) continue;
+          if (norm.distanceKm > rKm + 0.5) continue;
+          if (!deduped[norm.id]) {
+            deduped[norm.id] = norm;
+          }
+        }
+
+        const parsed = Object.values(deduped).sort((a, b) => {
+          if (cat.id === 'taxi') {
+            const aHasPhone = a.phone ? 0 : 1;
+            const bHasPhone = b.phone ? 0 : 1;
+            if (aHasPhone !== bHasPhone) return aHasPhone - bHasPhone;
+          }
+          return a.distanceKm - b.distanceKm;
+        });
 
         setPlaces(parsed);
         if (parsed.length > 0) {
@@ -865,7 +927,7 @@ function RegionalGpsInner({
         setIsSearchingPlaces(false);
       }
     },
-    [placesLib, geometryLib]
+    [placesLib, geometryLib, referenceRegion]
   );
 
   // Execute Text Search (New) constrained within 20 km
@@ -934,6 +996,15 @@ function RegionalGpsInner({
       setIsSearchingPlaces(false);
     }
   };
+
+  useEffect(() => {
+    if (!requestedCategory) return;
+    setActiveCategory(requestedCategory);
+    if (placesLib) {
+      void runNearbyCategorySearch(requestedCategory, anchor, radiusKm, true);
+    }
+    onClearRequestedCategory?.();
+  }, [requestedCategory, placesLib, anchor, radiusKm, runNearbyCategorySearch, onClearRequestedCategory]);
 
   // Initial search when places library becomes ready
   useEffect(() => {
@@ -1061,6 +1132,17 @@ function RegionalGpsInner({
     },
     [onAddContact, radiusKm]
   );
+
+  const handleCopyPlacePhone = useCallback((placeId: string, phone: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(phone).then(() => {
+        setCopiedPhoneId(placeId);
+        window.setTimeout(() => {
+          setCopiedPhoneId((prev) => (prev === placeId ? null : prev));
+        }, 1800);
+      });
+    }
+  }, []);
 
   const handleAutocompleteChosen = useCallback(
     (result: PlaceSearchResult) => {
@@ -1420,6 +1502,30 @@ function RegionalGpsInner({
               );
             })}
           </div>
+
+          {activeCategory === 'taxi' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+              <span className="font-medium tabular-nums">
+                {places.filter((p) => Boolean(p.phone)).length} com telefone direto neste raio de{' '}
+                {radiusKm} km
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onAskInChat(
+                    `Liste telefones reais de pontos de táxi, rádio táxi e cooperativas de táxi em um raio de ${radiusKm} km das coordenadas (${anchor.lat.toFixed(
+                      5
+                    )}, ${anchor.lng.toFixed(5)})${
+                      referenceRegion.trim() ? ` (${referenceRegion.trim()})` : ''
+                    }.`
+                  )
+                }
+                className="font-semibold text-blue-700 underline hover:text-blue-800"
+              >
+                Consultar táxis no Chat
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Resumo de Rota Ativa (Routes API) */}
@@ -1621,6 +1727,36 @@ function RegionalGpsInner({
                 </button>
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+                  {place.phone && (
+                    <>
+                      <a
+                        href={`tel:${place.phone.replace(/[^\d+]/g, '')}`}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 tabular-nums"
+                      >
+                        <Phone className="h-3 w-3" aria-hidden="true" />
+                        <span>Ligar {place.phone}</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPlacePhone(place.id, place.phone!)}
+                        aria-label={`Copiar telefone de ${place.name}`}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {copiedPhoneId === place.id ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                            <span className="text-emerald-700">Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1869,7 +2005,14 @@ function RegionalGpsInner({
                     {selectedPlace.rating != null && (
                       <span>★ {selectedPlace.rating.toFixed(1)}</span>
                     )}
-                    {selectedPlace.phone && <span>{selectedPlace.phone}</span>}
+                    {selectedPlace.phone && (
+                      <a
+                        href={`tel:${selectedPlace.phone.replace(/[^\d+]/g, '')}`}
+                        className="font-semibold text-emerald-700 underline"
+                      >
+                        {selectedPlace.phone}
+                      </a>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     <button

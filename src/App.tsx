@@ -191,6 +191,7 @@ export default function App() {
   const [myNetworkPosts, setMyNetworkPosts] = useState<NetworkPost[]>([]);
   const [networkPrefill, setNetworkPrefill] = useState<NetworkComposerPrefill | null>(null);
   const [focusedNetworkPost, setFocusedNetworkPost] = useState<NetworkPost | null>(null);
+  const [requestedGpsCategory, setRequestedGpsCategory] = useState<string | null>(null);
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -820,6 +821,11 @@ export default function App() {
     [handleSendMessage]
   );
 
+  const handleOpenGpsTaxis = useCallback(() => {
+    setRequestedGpsCategory('taxi');
+    setActiveTab('gps');
+  }, []);
+
   const handleOpenAuthModal = useCallback((mode: AuthModalMode) => {
     setAuthModalMode(mode);
     setAuthModalOpen(true);
@@ -1115,6 +1121,8 @@ export default function App() {
                     locationError={locationError}
                     networkPosts={regionalNetworkPosts}
                     focusedNetworkPost={focusedNetworkPost}
+                    requestedCategory={requestedGpsCategory}
+                    onClearRequestedCategory={() => setRequestedGpsCategory(null)}
                     onClearFocusedNetworkPost={() => setFocusedNetworkPost(null)}
                     onOpenNetworkLaunch={() => setActiveTab('network')}
                     onRequestLocation={handleRequestLocation}
@@ -1133,6 +1141,7 @@ export default function App() {
                     onAddContact={handleAddContact}
                     onDeleteContact={handleDeleteContact}
                     onLaunchBusinessChatbot={handleLaunchBusinessChatbot}
+                    onOpenGpsTaxis={handleOpenGpsTaxis}
                     onLaunchToNetwork={(prefill) => {
                       setNetworkPrefill(prefill);
                       setActiveTab('network');
@@ -1175,6 +1184,7 @@ export default function App() {
               onAddContact={handleAddContact}
               onDeleteContact={handleDeleteContact}
               onAskChatbotAboutContact={handleAskAboutContact}
+              onOpenGpsTaxis={handleOpenGpsTaxis}
             />
           </div>
         </div>

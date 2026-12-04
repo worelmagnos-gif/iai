@@ -53,6 +53,7 @@ export interface UserProfile {
   fullName: string;
   aiName?: string;
   cpfMasked: string;
+  cpfOrigin?: 'governo_federal_br';
   accountType: AccountType;
   role: 'user';
   region?: string;
@@ -69,6 +70,7 @@ export interface UserPrivateDetails {
   patternSalt?: string;
   digitalMethod?: 'webauthn' | 'pattern_only' | 'touch_hold';
   credentialId?: string;
+  cpfOrigin?: 'governo_federal_br';
 }
 
 export interface SavedIaSummary {
