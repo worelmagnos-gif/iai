@@ -1,7 +1,12 @@
-import { Fingerprint, KeyRound, Lock, Mail, Play, RotateCcw } from 'lucide-react';
+import { Crosshair, Fingerprint, KeyRound, Lock, Mail, MapPin, Play, RotateCcw } from 'lucide-react';
 import type { AccessLockConfig } from '../services/accessLockService';
 import { DEFAULT_PERSONA_CONFIG } from '../types';
-import type { PersonaConfig, UserPrivateDetails, UserProfile } from '../types';
+import type {
+  PersonaConfig,
+  UserCoordinates,
+  UserPrivateDetails,
+  UserProfile,
+} from '../types';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
 import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
@@ -10,6 +15,12 @@ interface PersonaEditorProps {
   userProfile?: UserProfile | null;
   privateDetails?: UserPrivateDetails | null;
   lockConfig?: AccessLockConfig | null;
+  userLocation?: UserCoordinates | null;
+  isLocating?: boolean;
+  regionLocatorEnabled?: boolean;
+  detectedRegionLabel?: string | null;
+  onLocateMyRegion?: () => void;
+  onToggleRegionLocator?: () => void;
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onTestPromptInChat: (prompt: string) => void;
   onReconfigureLock: () => void;
@@ -24,6 +35,12 @@ export function PersonaEditor({
   userProfile,
   privateDetails,
   lockConfig,
+  userLocation = null,
+  isLocating = false,
+  regionLocatorEnabled = true,
+  detectedRegionLabel = null,
+  onLocateMyRegion,
+  onToggleRegionLocator,
   onUpdatePersona,
   onTestPromptInChat,
   onReconfigureLock,
@@ -154,26 +171,73 @@ export function PersonaEditor({
                 </label>
               </div>
 
-              <div className="border-t border-slate-100 pt-4">
-                <label
-                  htmlFor="reference-region-input"
-                  className="block text-xs font-medium text-slate-700"
-                >
-                  Cidade ou Região de Referência (opcional)
-                </label>
-                <input
-                  id="reference-region-input"
-                  type="text"
-                  value={persona.referenceRegion}
-                  onChange={(e) =>
-                    onUpdatePersona((prev) => ({
-                      ...prev,
-                      referenceRegion: e.target.value,
-                    }))
-                  }
-                  placeholder="Ex: Campinas, SP ou Centro, Curitiba"
-                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                />
+              <div className="border-t border-slate-100 pt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="reference-region-input"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Cidade ou Região de Referência (Localizador Minha Região)
+                  </label>
+                  {onToggleRegionLocator && (
+                    <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={regionLocatorEnabled}
+                        onChange={onToggleRegionLocator}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                      />
+                      <span className="text-xs font-medium text-slate-700">
+                        Detecção automática via GPS
+                      </span>
+                    </label>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="reference-region-input"
+                    type="text"
+                    value={persona.referenceRegion}
+                    onChange={(e) =>
+                      onUpdatePersona((prev) => ({
+                        ...prev,
+                        referenceRegion: e.target.value,
+                      }))
+                    }
+                    placeholder="Ex: Setor Bueno, Goiânia - GO"
+                    className="flex-1 min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  />
+                  {onLocateMyRegion && (
+                    <button
+                      type="button"
+                      onClick={onLocateMyRegion}
+                      disabled={isLocating}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {isLocating ? 'Localizando...' : 'Localizar Minha Região'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {(detectedRegionLabel || userLocation) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    {detectedRegionLabel && (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                        <MapPin className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                        <span>Região atual: {detectedRegionLabel}</span>
+                      </span>
+                    )}
+                    {userLocation && (
+                      <span className="tabular-nums text-slate-500">
+                        GPS: {userLocation.latitude.toFixed(4)}, {userLocation.longitude.toFixed(4)}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
 

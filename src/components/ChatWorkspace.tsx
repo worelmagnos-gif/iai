@@ -16,6 +16,7 @@ import {
   Hospital,
   Link2,
   MapPin,
+  Navigation,
   Phone,
   Pill,
   Radio,
@@ -46,14 +47,19 @@ interface ChatWorkspaceProps {
   userLocation: UserCoordinates | null;
   locationError: string | null;
   isLocating: boolean;
+  liveTrackingEnabled?: boolean;
+  regionLocatorEnabled?: boolean;
+  detectedRegionLabel?: string | null;
+  onLocateMyRegion?: () => void;
+  onToggleRegionLocator?: () => void;
   onRequestLocation: () => void;
+  onToggleLiveTracking?: () => void;
   onClearLocation: () => void;
   onSendMessage: (text: string) => void;
   onRetryMessage: (messageIndex: number) => void;
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onSaveLinkToHub: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onOpenContactsHub: () => void;
-  onOpenGpsMap?: () => void;
   onOpenNetworkLaunch?: () => void;
 }
 
@@ -341,14 +347,19 @@ export function ChatWorkspace({
   userLocation,
   locationError,
   isLocating,
+  liveTrackingEnabled = false,
+  regionLocatorEnabled = true,
+  detectedRegionLabel = null,
+  onLocateMyRegion,
+  onToggleRegionLocator,
   onRequestLocation,
+  onToggleLiveTracking,
   onClearLocation,
   onSendMessage,
   onRetryMessage,
   onUpdatePersona,
   onSaveLinkToHub,
   onOpenContactsHub,
-  onOpenGpsMap,
   onOpenNetworkLaunch,
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
@@ -356,6 +367,19 @@ export function ChatWorkspace({
   const [imgFailed, setImgFailed] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
+  const trimmedInput = input.trim();
+  const googleMapsQuery = trimmedInput
+    ? activeRegionText
+      ? `${trimmedInput}, ${activeRegionText}`
+      : trimmedInput
+    : userLocation
+    ? `${userLocation.latitude},${userLocation.longitude}`
+    : activeRegionText;
+  const googleMapsShortcutUrl = googleMapsQuery
+    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleMapsQuery)}`
+    : 'https://www.google.com/maps';
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -462,13 +486,30 @@ export function ChatWorkspace({
                   <h2 className="text-xs font-semibold text-slate-700">
                     Busca rápida de serviços, empresas e contatos úteis
                   </h2>
-                  <span className="text-xs text-slate-500">
-                    {userLocation
-                      ? 'GPS ativo para busca próxima'
-                      : persona.referenceRegion.trim()
-                      ? `Região: ${persona.referenceRegion.trim()}`
-                      : 'Informe a cidade abaixo ou ative o GPS'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                    <span>
+                      {detectedRegionLabel
+                        ? `Minha região ativa: ${detectedRegionLabel}`
+                        : userLocation && persona.referenceRegion.trim()
+                        ? `Minha região: ${persona.referenceRegion.trim()}`
+                        : userLocation
+                        ? 'GPS ativo para busca próxima'
+                        : persona.referenceRegion.trim()
+                        ? `Região: ${persona.referenceRegion.trim()}`
+                        : 'Informe a cidade abaixo ou ative o localizador'}
+                    </span>
+                    {onLocateMyRegion && (
+                      <button
+                        type="button"
+                        onClick={onLocateMyRegion}
+                        disabled={isLocating}
+                        className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        <Crosshair className="h-3 w-3" aria-hidden="true" />
+                        <span>{isLocating ? 'Localizando...' : 'Localizar Minha Região'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -665,13 +706,41 @@ export function ChatWorkspace({
                 />
               </div>
 
+              {onLocateMyRegion && (
+                <button
+                  type="button"
+                  onClick={onLocateMyRegion}
+                  disabled={isLocating}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isLocating ? 'Localizando região...' : 'Localizar Minha Região'}</span>
+                </button>
+              )}
+
+              {onToggleRegionLocator && (
+                <button
+                  type="button"
+                  onClick={onToggleRegionLocator}
+                  aria-pressed={regionLocatorEnabled}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    regionLocatorEnabled
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{regionLocatorEnabled ? 'Auto-região: Ativa' : 'Auto-região: Manual'}</span>
+                </button>
+              )}
+
               {userLocation ? (
                 <button
                   type="button"
                   onClick={onClearLocation}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                 >
-                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Crosshair className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
                   <span className="tabular-nums">
                     GPS ({userLocation.latitude.toFixed(3)}, {userLocation.longitude.toFixed(3)})
                   </span>
@@ -689,16 +758,33 @@ export function ChatWorkspace({
                 </button>
               )}
 
-              {onOpenGpsMap && (
+              {onToggleLiveTracking && (
                 <button
                   type="button"
-                  onClick={onOpenGpsMap}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap shrink-0"
+                  onClick={onToggleLiveTracking}
+                  aria-pressed={liveTrackingEnabled}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    liveTrackingEnabled
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Mapa GPS 20 km</span>
+                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{liveTrackingEnabled ? 'GPS ao Vivo Ativo' : 'GPS ao Vivo'}</span>
                 </button>
               )}
+
+              <a
+                href={googleMapsShortcutUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Abrir atalho direto no Google Maps"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{trimmedInput ? 'Buscar no Google Maps' : 'Google Maps'}</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
 
               {onOpenNetworkLaunch && (
                 <button
@@ -721,6 +807,13 @@ export function ChatWorkspace({
               <span>Hub de Contatos</span>
             </button>
           </div>
+
+          {detectedRegionLabel && (
+            <div className="text-xs text-slate-600">
+              Região identificada pelo Localizador Minha Região:{' '}
+              <span className="font-semibold text-slate-900">{detectedRegionLabel}</span>
+            </div>
+          )}
 
           {locationError && (
             <div className="text-xs text-red-600">{locationError}</div>
@@ -766,9 +859,10 @@ export function ChatWorkspace({
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
                       : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
                   }`}
+                  title="Ativa pesquisa em tempo real conectada ao Google Maps"
                 >
                   <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Mapas e Locais</span>
+                  <span>Google Maps (Tempo Real)</span>
                 </button>
 
                 <button
@@ -859,14 +953,16 @@ export function ChatWorkspace({
                 </select>
               </div>
 
-              <button
-                type="submit"
-                disabled={!input.trim() || isLoading}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
-              >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Enviar</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={!input.trim() || isLoading}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
+                >
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Enviar</span>
+                </button>
+              </div>
             </div>
           </div>
         </form>

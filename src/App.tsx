@@ -1,3 +1,4 @@
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Menu, Plus, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -11,6 +12,10 @@ import { ExitAppBalloon } from './components/ExitAppBalloon';
 import { NetworkFeedView, type NetworkComposerPrefill } from './components/NetworkFeedView';
 import { PersonaEditor } from './components/PersonaEditor';
 import { PublicCulturalActivitiesView } from './components/PublicCulturalActivitiesView';
+import {
+  RegionGeocoderBridge,
+  type DetectedRegionInfo,
+} from './components/RegionGeocoderBridge';
 import { RegionalGpsMapView } from './components/RegionalGpsMapView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
@@ -60,6 +65,8 @@ import { buildSystemInstruction } from './utils/promptBuilder';
 const STORAGE_CONVS_KEY = 'iai_magnos_conversations_v1';
 const STORAGE_PERSONA_KEY = 'iai_magnos_persona_v2';
 const STORAGE_CONTACTS_KEY = 'iai_magnos_contacts_v1';
+const STORAGE_REGION_LOCATOR_KEY = 'iai_magnos_region_locator_v1';
+const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 
 function createEmptyConversation(): Conversation {
   const now = new Date().toISOString();
@@ -186,13 +193,26 @@ export default function App() {
   const [userLocation, setUserLocation] = useState<UserCoordinates | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [liveTrackingEnabled, setLiveTrackingEnabled] = useState(false);
+  const [regionLocatorEnabled, setRegionLocatorEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_REGION_LOCATOR_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [detectedRegion, setDetectedRegion] = useState<DetectedRegionInfo | null>(null);
+  const [regionForceToken, setRegionForceToken] = useState(0);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const watchPositionIdRef = useRef<number | null>(null);
+  const autoLocateAttemptedRef = useRef(false);
 
   const [regionalNetworkPosts, setRegionalNetworkPosts] = useState<NetworkPost[]>([]);
   const [myNetworkPosts, setMyNetworkPosts] = useState<NetworkPost[]>([]);
   const [networkPrefill, setNetworkPrefill] = useState<NetworkComposerPrefill | null>(null);
   const [focusedNetworkPost, setFocusedNetworkPost] = useState<NetworkPost | null>(null);
   const [requestedGpsCategory, setRequestedGpsCategory] = useState<string | null>(null);
+  const [requestedGpsQuery, setRequestedGpsQuery] = useState<string | null>(null);
   const [focusPatternSection, setFocusPatternSection] = useState(false);
 
   useEffect(() => {
@@ -454,13 +474,118 @@ export default function App() {
   }, []);
 
   const handleClearLocation = useCallback(() => {
+    setLiveTrackingEnabled(false);
     setUserLocation(null);
     setLocationError(null);
   }, []);
 
+  const handleToggleLiveTracking = useCallback(() => {
+    if (!('geolocation' in navigator)) {
+      setLocationError('Geolocalização não suportada neste navegador.');
+      return;
+    }
+    setLocationError(null);
+    setLiveTrackingEnabled((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    if (!liveTrackingEnabled || !('geolocation' in navigator)) {
+      if (watchPositionIdRef.current !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchPositionIdRef.current);
+        watchPositionIdRef.current = null;
+      }
+      return;
+    }
+
+    setIsLocating(true);
+    watchPositionIdRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        setUserLocation({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        });
+        setLocationError(null);
+        setIsLocating(false);
+      },
+      (err) => {
+        setIsLocating(false);
+        setLiveTrackingEnabled(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationError('Permissão de GPS ao vivo negada. Digite sua cidade ao lado.');
+        } else {
+          setLocationError('Não foi possível manter o rastreio GPS ao vivo.');
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    return () => {
+      if (watchPositionIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchPositionIdRef.current);
+        watchPositionIdRef.current = null;
+      }
+    };
+  }, [liveTrackingEnabled]);
+
   const handleUpdateCoordinates = useCallback((coords: UserCoordinates) => {
     setUserLocation(coords);
     setLocationError(null);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_REGION_LOCATOR_KEY, regionLocatorEnabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+  }, [regionLocatorEnabled]);
+
+  useEffect(() => {
+    if (
+      isAppUnlocked &&
+      !isReconfiguringLock &&
+      regionLocatorEnabled &&
+      !userLocation &&
+      !autoLocateAttemptedRef.current
+    ) {
+      autoLocateAttemptedRef.current = true;
+      handleRequestLocation();
+    }
+  }, [isAppUnlocked, isReconfiguringLock, regionLocatorEnabled, userLocation, handleRequestLocation]);
+
+  const handleLocateMyRegion = useCallback(() => {
+    setRegionLocatorEnabled(true);
+    setRegionForceToken((prev) => prev + 1);
+    handleRequestLocation();
+  }, [handleRequestLocation]);
+
+  const handleToggleRegionLocator = useCallback(() => {
+    setRegionLocatorEnabled((prev) => {
+      const next = !prev;
+      if (next && !userLocation) {
+        handleRequestLocation();
+      }
+      return next;
+    });
+  }, [userLocation, handleRequestLocation]);
+
+  const handleRegionResolved = useCallback(
+    (info: DetectedRegionInfo) => {
+      setDetectedRegion(info);
+      if (regionLocatorEnabled) {
+        setPersona((prev) => ({
+          ...prev,
+          referenceRegion: info.label,
+        }));
+      }
+    },
+    [regionLocatorEnabled]
+  );
+
+  const handleRegionResolveError = useCallback((msg: string | null) => {
+    if (msg) {
+      setLocationError(msg);
+    }
   }, []);
 
   const handleAddContact = useCallback(
@@ -784,15 +909,21 @@ export default function App() {
   );
 
   const handleLaunchBusinessChatbot = useCallback(
-    (prompt: string, preferWebSearch = false) => {
-      let toolsToUse = persona.tools;
-      if (preferWebSearch) {
-        toolsToUse = {
-          googleMaps: false,
-          googleSearch: true,
-          codeExecution: false,
-          urlContext: false,
-        };
+    (prompt: string, preferWebOnly = false) => {
+      const toolsToUse = preferWebOnly
+        ? {
+            googleMaps: false,
+            googleSearch: true,
+            codeExecution: false,
+            urlContext: false,
+          }
+        : {
+            googleMaps: true,
+            googleSearch: false,
+            codeExecution: false,
+            urlContext: false,
+          };
+      if (!preferWebOnly && !persona.tools.googleMaps) {
         setPersona((prev) => ({
           ...prev,
           tools: toolsToUse,
@@ -801,7 +932,7 @@ export default function App() {
       setActiveTab('chat');
       void handleSendMessage(prompt, toolsToUse);
     },
-    [handleSendMessage, persona.tools]
+    [handleSendMessage, persona.tools.googleMaps]
   );
 
   const handleAskAboutContact = useCallback(
@@ -824,7 +955,20 @@ export default function App() {
   );
 
   const handleOpenGpsTaxis = useCallback(() => {
+    setRequestedGpsQuery(null);
     setRequestedGpsCategory('taxi');
+    setActiveTab('gps');
+  }, []);
+
+  const handleOpenGpsSearch = useCallback((query: string, categoryId?: string) => {
+    const trimmed = query.trim();
+    if (trimmed) {
+      setRequestedGpsCategory(null);
+      setRequestedGpsQuery(trimmed);
+    } else if (categoryId) {
+      setRequestedGpsQuery(null);
+      setRequestedGpsCategory(categoryId);
+    }
     setActiveTab('gps');
   }, []);
 
@@ -913,6 +1057,291 @@ export default function App() {
 
   const effectiveLockScope = isReconfiguringLock && authUser ? authUser.uid : lockScopeKey;
 
+  const workspaceContent = (
+    <>
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 sm:gap-8 border-b border-slate-200 bg-white px-4 sm:px-6">
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((prev) => !prev)}
+            aria-label={sidebarOpen ? 'Fechar barra lateral' : 'Abrir barra lateral'}
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden focus-visible:outline-2 focus-visible:outline-blue-600"
+          >
+            {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+          <a
+            href="#conversa"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('chat');
+            }}
+            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            IAI Magnos
+          </a>
+        </div>
+
+        <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto" aria-label="Navegação principal">
+          {(
+            [
+              { id: 'chat', label: 'Conversa' },
+              { id: 'network', label: 'Rede' },
+              { id: 'gps', label: 'GPS 20 km' },
+              { id: 'activities', label: 'Atividades' },
+              { id: 'civic_culture', label: 'Órgãos & Cultura' },
+              { id: 'business', label: 'Empresas' },
+              { id: 'persona', label: 'Persona' },
+              { id: 'settings', label: 'Configurações' },
+            ] as const
+          ).map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative min-h-[40px] px-1 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  isActive
+                    ? 'text-blue-700'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+                {isActive && (
+                  <span
+                    className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-700"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleNewConversation}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Nova Conversa</span>
+            <span className="sm:hidden">Nova</span>
+          </button>
+          <ExitAppBalloon
+            activeLabel={
+              userProfile
+                ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                : persona.userName || 'Sessão local'
+            }
+            isSignedIn={Boolean(authUser)}
+            onExitApp={handleExitApp}
+            onLockOnly={handleLockApp}
+          />
+        </div>
+      </header>
+
+      <div className="flex flex-1 overflow-hidden">
+        <Sidebar
+          conversations={conversations}
+          activeId={activeConversation?.id ?? ''}
+          activeUserName={persona.userName}
+          authUser={authUser}
+          userProfile={userProfile}
+          connectedEmail={privateDetails?.connectedEmail}
+          isOpen={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          onSelectConversation={(id) => {
+            setActiveId(id);
+            setActiveTab('chat');
+          }}
+          onDeleteConversation={handleDeleteConversation}
+          onOpenPersona={() => setActiveTab('persona')}
+          onOpenAuthModal={handleOpenAuthModal}
+          onSignOut={() => void handleExitApp()}
+          onLockApp={handleLockApp}
+        />
+
+        <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
+          {activeTab !== 'chat' && (
+            <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
+              <button
+                type="button"
+                onClick={() => setHubOpen(true)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+              >
+                <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>Hub de Contatos</span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-hidden">
+            {activeTab === 'chat' && (
+              <ChatWorkspace
+                messages={activeConversation?.messages ?? []}
+                persona={persona}
+                isLoading={isLoading}
+                userLocation={userLocation}
+                locationError={locationError}
+                isLocating={isLocating}
+                liveTrackingEnabled={liveTrackingEnabled}
+                regionLocatorEnabled={regionLocatorEnabled}
+                detectedRegionLabel={detectedRegion?.label}
+                onLocateMyRegion={handleLocateMyRegion}
+                onToggleRegionLocator={handleToggleRegionLocator}
+                onRequestLocation={handleRequestLocation}
+                onToggleLiveTracking={handleToggleLiveTracking}
+                onClearLocation={handleClearLocation}
+                onSendMessage={(text) => void handleSendMessage(text)}
+                onRetryMessage={(idx) => void handleRetryMessage(idx)}
+                onUpdatePersona={setPersona}
+                onSaveLinkToHub={handleAddContact}
+                onOpenContactsHub={() => setHubOpen(true)}
+                onOpenNetworkLaunch={() => setActiveTab('network')}
+              />
+            )}
+            {activeTab === 'network' && (
+              <NetworkFeedView
+                authUser={authUser}
+                userProfile={userProfile}
+                personaUserName={persona.userName}
+                referenceRegion={persona.referenceRegion}
+                userLocation={userLocation}
+                isLocating={isLocating}
+                locationError={locationError}
+                regionalPosts={regionalNetworkPosts}
+                myPosts={myNetworkPosts}
+                prefill={networkPrefill}
+                onClearPrefill={() => setNetworkPrefill(null)}
+                onRequestLocation={handleLocateMyRegion}
+                onOpenAuthModal={handleOpenAuthModal}
+                onAddContact={handleAddContact}
+                onAskInChat={handleTestPromptInChat}
+                onOpenOnGpsMap={(post) => {
+                  setFocusedNetworkPost(post);
+                  setActiveTab('gps');
+                }}
+              />
+            )}
+            {activeTab === 'gps' && (
+              <RegionalGpsMapView
+                userLocation={userLocation}
+                referenceRegion={persona.referenceRegion}
+                isLocating={isLocating}
+                locationError={locationError}
+                liveTrackingEnabled={liveTrackingEnabled}
+                detectedRegionLabel={detectedRegion?.label}
+                onLocateMyRegion={handleLocateMyRegion}
+                onToggleLiveTracking={handleToggleLiveTracking}
+                networkPosts={regionalNetworkPosts}
+                focusedNetworkPost={focusedNetworkPost}
+                requestedCategory={requestedGpsCategory}
+                requestedSearchQuery={requestedGpsQuery}
+                onClearRequestedCategory={() => setRequestedGpsCategory(null)}
+                onClearRequestedSearchQuery={() => setRequestedGpsQuery(null)}
+                onClearFocusedNetworkPost={() => setFocusedNetworkPost(null)}
+                onOpenNetworkLaunch={() => setActiveTab('network')}
+                onRequestLocation={handleRequestLocation}
+                onUpdateCoordinates={handleUpdateCoordinates}
+                onAddContact={handleAddContact}
+                onAskInChat={handleTestPromptInChat}
+              />
+            )}
+            {activeTab === 'activities' && (
+              <ActivitiesView onLaunchActivityInChat={handleTestPromptInChat} />
+            )}
+            {activeTab === 'civic_culture' && (
+              <PublicCulturalActivitiesView
+                referenceRegion={persona.referenceRegion}
+                userLocation={userLocation}
+                isLocating={isLocating}
+                lockScopeKey={effectiveLockScope}
+                onRequestLocation={handleLocateMyRegion}
+                onAskInChat={(prompt) => handleLaunchBusinessChatbot(prompt, false)}
+                onOpenGpsCategory={(categoryId) => {
+                  setRequestedGpsQuery(null);
+                  setRequestedGpsCategory(categoryId);
+                  setActiveTab('gps');
+                }}
+                onOpenGpsSearch={(query, categoryId) => handleOpenGpsSearch(query, categoryId)}
+                onAddContact={handleAddContact}
+                onLaunchToNetwork={(prefill) => {
+                  setNetworkPrefill(prefill);
+                  setActiveTab('network');
+                }}
+              />
+            )}
+            {activeTab === 'business' && (
+              <BusinessHubView
+                contacts={contacts}
+                referenceRegion={persona.referenceRegion}
+                onAddContact={handleAddContact}
+                onDeleteContact={handleDeleteContact}
+                onLaunchBusinessChatbot={(prompt) => handleLaunchBusinessChatbot(prompt, false)}
+                onOpenGpsSearch={(query) => handleOpenGpsSearch(query, 'business')}
+                onLaunchToNetwork={(prefill) => {
+                  setNetworkPrefill(prefill);
+                  setActiveTab('network');
+                }}
+                onOpenGpsTaxis={handleOpenGpsTaxis}
+              />
+            )}
+            {activeTab === 'persona' && (
+              <PersonaEditor
+                persona={persona}
+                userProfile={userProfile}
+                privateDetails={privateDetails}
+                lockConfig={lockConfig}
+                userLocation={userLocation}
+                isLocating={isLocating}
+                regionLocatorEnabled={regionLocatorEnabled}
+                detectedRegionLabel={detectedRegion?.label}
+                onLocateMyRegion={handleLocateMyRegion}
+                onToggleRegionLocator={handleToggleRegionLocator}
+                onUpdatePersona={setPersona}
+                onTestPromptInChat={handleTestPromptInChat}
+                onReconfigureLock={handleReconfigureLock}
+                onOpenPatternSettings={() => {
+                  setFocusPatternSection(true);
+                  setActiveTab('settings');
+                }}
+                onLockApp={handleLockApp}
+                onOpenEmailRecovery={() => handleOpenAuthModal('recover')}
+                onOpenIaSwitcher={() => handleOpenAuthModal('register')}
+              />
+            )}
+            {activeTab === 'settings' && (
+              <SettingsView
+                authUser={authUser}
+                userProfile={userProfile}
+                privateDetails={privateDetails}
+                lockConfig={lockConfig}
+                lockScopeKey={effectiveLockScope}
+                focusPatternSection={focusPatternSection}
+                onClearFocusPatternSection={() => setFocusPatternSection(false)}
+                onUpdateLockConfig={(cfg) => setLockConfig(cfg)}
+                onUpdatePrivateDetails={(details) => setPrivateDetails(details)}
+                onOpenAuthModal={handleOpenAuthModal}
+                onLockApp={handleLockApp}
+              />
+            )}
+          </div>
+        </main>
+
+        <ContactsHubPanel
+          contacts={contacts}
+          isOpen={hubOpen}
+          onClose={() => setHubOpen(false)}
+          onAddContact={handleAddContact}
+          onDeleteContact={handleDeleteContact}
+          onAskChatbotAboutContact={handleAskAboutContact}
+          onOpenGpsTaxis={handleOpenGpsTaxis}
+        />
+      </div>
+    </>
+  );
+
   return (
     <>
       {mapsQuotaExceeded && (
@@ -956,266 +1385,25 @@ export default function App() {
         />
       ) : (
         <div className="flex h-screen w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-4 sm:gap-8 border-b border-slate-200 bg-white px-4 sm:px-6">
-            <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSidebarOpen((prev) => !prev)}
-                aria-label={sidebarOpen ? 'Fechar barra lateral' : 'Abrir barra lateral'}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden focus-visible:outline-2 focus-visible:outline-blue-600"
-              >
-                {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-              </button>
-              <a
-                href="#conversa"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setActiveTab('chat');
-                }}
-                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-              >
-                IAI Magnos
-              </a>
-            </div>
-
-            <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto" aria-label="Navegação principal">
-              {(
-                [
-                  { id: 'chat', label: 'Conversa' },
-                  { id: 'network', label: 'Rede' },
-                  { id: 'gps', label: 'GPS 20 km' },
-                  { id: 'activities', label: 'Atividades' },
-                  { id: 'civic_culture', label: 'Órgãos & Cultura' },
-                  { id: 'business', label: 'Empresas' },
-                  { id: 'persona', label: 'Persona' },
-                  { id: 'settings', label: 'Configurações' },
-                ] as const
-              ).map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`relative min-h-[40px] px-1 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
-                      isActive
-                        ? 'text-blue-700'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}
-                    {isActive && (
-                      <span
-                        className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-700"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleNewConversation}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Nova Conversa</span>
-                <span className="sm:hidden">Nova</span>
-              </button>
-              <ExitAppBalloon
-                activeLabel={
-                  userProfile
-                    ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
-                    : persona.userName || 'Sessão local'
-                }
-                isSignedIn={Boolean(authUser)}
-                onExitApp={handleExitApp}
-                onLockOnly={handleLockApp}
+          {GOOGLE_MAPS_API_KEY ? (
+            <APIProvider
+              apiKey={GOOGLE_MAPS_API_KEY}
+              language="pt-BR"
+              region="BR"
+              libraries={['maps', 'marker', 'places', 'routes', 'streetView', 'geometry', 'geocoding']}
+            >
+              <RegionGeocoderBridge
+                enabled={regionLocatorEnabled}
+                userLocation={userLocation}
+                forceRefreshToken={regionForceToken}
+                onRegionResolved={handleRegionResolved}
+                onRegionError={handleRegionResolveError}
               />
-            </div>
-          </header>
-
-          <div className="flex flex-1 overflow-hidden">
-            <Sidebar
-              conversations={conversations}
-              activeId={activeConversation?.id ?? ''}
-              activeUserName={persona.userName}
-              authUser={authUser}
-              userProfile={userProfile}
-              connectedEmail={privateDetails?.connectedEmail}
-              isOpen={sidebarOpen}
-              onClose={() => setSidebarOpen(false)}
-              onSelectConversation={(id) => {
-                setActiveId(id);
-                setActiveTab('chat');
-              }}
-              onDeleteConversation={handleDeleteConversation}
-              onOpenPersona={() => setActiveTab('persona')}
-              onOpenAuthModal={handleOpenAuthModal}
-              onSignOut={() => void handleExitApp()}
-              onLockApp={handleLockApp}
-            />
-
-            <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
-              {activeTab !== 'chat' && (
-                <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setHubOpen(true)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
-                  >
-                    <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                    <span>Hub de Contatos</span>
-                  </button>
-                </div>
-              )}
-
-              <div className="flex-1 overflow-hidden">
-                {activeTab === 'chat' && (
-                  <ChatWorkspace
-                    messages={activeConversation?.messages ?? []}
-                    persona={persona}
-                    isLoading={isLoading}
-                    userLocation={userLocation}
-                    locationError={locationError}
-                    isLocating={isLocating}
-                    onRequestLocation={handleRequestLocation}
-                    onClearLocation={handleClearLocation}
-                    onSendMessage={(text) => void handleSendMessage(text)}
-                    onRetryMessage={(idx) => void handleRetryMessage(idx)}
-                    onUpdatePersona={setPersona}
-                    onSaveLinkToHub={handleAddContact}
-                    onOpenContactsHub={() => setHubOpen(true)}
-                    onOpenGpsMap={() => setActiveTab('gps')}
-                    onOpenNetworkLaunch={() => setActiveTab('network')}
-                  />
-                )}
-                {activeTab === 'network' && (
-                  <NetworkFeedView
-                    authUser={authUser}
-                    userProfile={userProfile}
-                    personaUserName={persona.userName}
-                    referenceRegion={persona.referenceRegion}
-                    userLocation={userLocation}
-                    isLocating={isLocating}
-                    locationError={locationError}
-                    regionalPosts={regionalNetworkPosts}
-                    myPosts={myNetworkPosts}
-                    prefill={networkPrefill}
-                    onClearPrefill={() => setNetworkPrefill(null)}
-                    onRequestLocation={handleRequestLocation}
-                    onOpenAuthModal={handleOpenAuthModal}
-                    onAddContact={handleAddContact}
-                    onAskInChat={handleTestPromptInChat}
-                    onOpenOnGpsMap={(post) => {
-                      setFocusedNetworkPost(post);
-                      setActiveTab('gps');
-                    }}
-                  />
-                )}
-                {activeTab === 'gps' && (
-                  <RegionalGpsMapView
-                    userLocation={userLocation}
-                    referenceRegion={persona.referenceRegion}
-                    isLocating={isLocating}
-                    locationError={locationError}
-                    networkPosts={regionalNetworkPosts}
-                    focusedNetworkPost={focusedNetworkPost}
-                    requestedCategory={requestedGpsCategory}
-                    onClearRequestedCategory={() => setRequestedGpsCategory(null)}
-                    onClearFocusedNetworkPost={() => setFocusedNetworkPost(null)}
-                    onOpenNetworkLaunch={() => setActiveTab('network')}
-                    onRequestLocation={handleRequestLocation}
-                    onUpdateCoordinates={handleUpdateCoordinates}
-                    onAddContact={handleAddContact}
-                    onAskInChat={handleTestPromptInChat}
-                  />
-                )}
-                {activeTab === 'activities' && (
-                  <ActivitiesView onLaunchActivityInChat={handleTestPromptInChat} />
-                )}
-                {activeTab === 'civic_culture' && (
-                  <PublicCulturalActivitiesView
-                    referenceRegion={persona.referenceRegion}
-                    userLocation={userLocation}
-                    isLocating={isLocating}
-                    lockScopeKey={effectiveLockScope}
-                    onRequestLocation={handleRequestLocation}
-                    onAskInChat={(prompt) => handleLaunchBusinessChatbot(prompt, true)}
-                    onOpenGpsCategory={(categoryId) => {
-                      setRequestedGpsCategory(categoryId);
-                      setActiveTab('gps');
-                    }}
-                    onAddContact={handleAddContact}
-                    onLaunchToNetwork={(prefill) => {
-                      setNetworkPrefill(prefill);
-                      setActiveTab('network');
-                    }}
-                  />
-                )}
-                {activeTab === 'business' && (
-                  <BusinessHubView
-                    contacts={contacts}
-                    referenceRegion={persona.referenceRegion}
-                    onAddContact={handleAddContact}
-                    onDeleteContact={handleDeleteContact}
-                    onLaunchBusinessChatbot={handleLaunchBusinessChatbot}
-                    onOpenGpsTaxis={handleOpenGpsTaxis}
-                    onLaunchToNetwork={(prefill) => {
-                      setNetworkPrefill(prefill);
-                      setActiveTab('network');
-                    }}
-                  />
-                )}
-                {activeTab === 'persona' && (
-                  <PersonaEditor
-                    persona={persona}
-                    userProfile={userProfile}
-                    privateDetails={privateDetails}
-                    lockConfig={lockConfig}
-                    onUpdatePersona={setPersona}
-                    onTestPromptInChat={handleTestPromptInChat}
-                    onReconfigureLock={handleReconfigureLock}
-                    onOpenPatternSettings={() => {
-                      setFocusPatternSection(true);
-                      setActiveTab('settings');
-                    }}
-                    onLockApp={handleLockApp}
-                    onOpenEmailRecovery={() => handleOpenAuthModal('recover')}
-                    onOpenIaSwitcher={() => handleOpenAuthModal('register')}
-                  />
-                )}
-                {activeTab === 'settings' && (
-                  <SettingsView
-                    authUser={authUser}
-                    userProfile={userProfile}
-                    privateDetails={privateDetails}
-                    lockConfig={lockConfig}
-                    lockScopeKey={effectiveLockScope}
-                    focusPatternSection={focusPatternSection}
-                    onClearFocusPatternSection={() => setFocusPatternSection(false)}
-                    onUpdateLockConfig={(cfg) => setLockConfig(cfg)}
-                    onUpdatePrivateDetails={(details) => setPrivateDetails(details)}
-                    onOpenAuthModal={handleOpenAuthModal}
-                    onLockApp={handleLockApp}
-                  />
-                )}
-              </div>
-            </main>
-
-            <ContactsHubPanel
-              contacts={contacts}
-              isOpen={hubOpen}
-              onClose={() => setHubOpen(false)}
-              onAddContact={handleAddContact}
-              onDeleteContact={handleDeleteContact}
-              onAskChatbotAboutContact={handleAskAboutContact}
-              onOpenGpsTaxis={handleOpenGpsTaxis}
-            />
-          </div>
+              {workspaceContent}
+            </APIProvider>
+          ) : (
+            workspaceContent
+          )}
         </div>
       )}
 

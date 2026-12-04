@@ -1,6 +1,5 @@
 import {
   APILoadingStatus,
-  APIProvider,
   AdvancedMarker,
   Circle,
   ColorScheme,
@@ -40,6 +39,7 @@ import {
   Pill,
   Radar,
   Radio,
+  RefreshCw,
   RotateCw,
   Route as RouteIcon,
   Satellite,
@@ -77,6 +77,7 @@ interface PlaceSearchResult {
   googleMapsUri?: string;
   wheelchairAccessible?: boolean;
   hasParking?: boolean;
+  todayHours?: string;
   photoUri?: string;
   photoAttribution?: string;
 }
@@ -103,10 +104,16 @@ interface RegionalGpsMapViewProps {
   referenceRegion: string;
   isLocating: boolean;
   locationError: string | null;
+  liveTrackingEnabled?: boolean;
+  detectedRegionLabel?: string | null;
+  onLocateMyRegion?: () => void;
+  onToggleLiveTracking?: () => void;
   networkPosts?: NetworkPost[];
   focusedNetworkPost?: NetworkPost | null;
   requestedCategory?: string | null;
+  requestedSearchQuery?: string | null;
   onClearRequestedCategory?: () => void;
+  onClearRequestedSearchQuery?: () => void;
   onClearFocusedNetworkPost?: () => void;
   onOpenNetworkLaunch?: () => void;
   onRequestLocation: () => void;
@@ -299,6 +306,15 @@ function normalizePlaceToResult(
     }
   }
 
+  let todayHours: string | undefined;
+  const weekdayDescriptions = place.regularOpeningHours?.weekdayDescriptions;
+  if (Array.isArray(weekdayDescriptions) && weekdayDescriptions.length > 0) {
+    const weekdayTokens = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+    const token = weekdayTokens[new Date().getDay()];
+    const matched = weekdayDescriptions.find((line) => line.toLowerCase().startsWith(token));
+    todayHours = matched ?? weekdayDescriptions[0];
+  }
+
   return {
     id: place.id || `${lat}-${lng}-${place.displayName || 'place'}`,
     name: place.displayName || 'Local encontrado',
@@ -321,6 +337,7 @@ function normalizePlaceToResult(
           place.parkingOptions?.hasPaidParkingLot ||
           place.parkingOptions?.hasFreeStreetParking
       ) || undefined,
+    todayHours,
     photoUri,
     photoAttribution,
   };
@@ -454,6 +471,7 @@ function PlaceAutocompleteInput({
             'rating',
             'userRatingCount',
             'businessStatus',
+            'regularOpeningHours',
             'websiteURI',
             'googleMapsURI',
             'accessibilityOptions',
@@ -616,10 +634,16 @@ function RegionalGpsInner({
   referenceRegion,
   isLocating,
   locationError,
+  liveTrackingEnabled,
+  detectedRegionLabel,
+  onLocateMyRegion,
+  onToggleLiveTracking,
   networkPosts = [],
   focusedNetworkPost,
   requestedCategory,
+  requestedSearchQuery,
   onClearRequestedCategory,
+  onClearRequestedSearchQuery,
   onClearFocusedNetworkPost,
   onOpenNetworkLaunch,
   onRequestLocation,
@@ -640,7 +664,9 @@ function RegionalGpsInner({
   );
   const [hasAnchoredToGps, setHasAnchoredToGps] = useState(Boolean(userLocation));
   const [radiusKm, setRadiusKm] = useState<number>(20);
-  const [watchEnabled, setWatchEnabled] = useState(false);
+  const [localWatchEnabled, setLocalWatchEnabled] = useState(false);
+  const isControlledWatch = typeof liveTrackingEnabled === 'boolean' && Boolean(onToggleLiveTracking);
+  const watchEnabled = isControlledWatch ? Boolean(liveTrackingEnabled) : localWatchEnabled;
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
   const [gpsSpeedKmh, setGpsSpeedKmh] = useState<number | null>(null);
 
@@ -653,9 +679,15 @@ function RegionalGpsInner({
   const [transitEnabled, setTransitEnabled] = useState(false);
   const [bicyclingEnabled, setBicyclingEnabled] = useState(false);
 
-  // Places search within 20 km
+  // Places real-time search within 20 km
   const [activeCategory, setActiveCategory] = useState<string>(requestedCategory || 'hospital');
-  const [customQuery, setCustomQuery] = useState('');
+  const [customQuery, setCustomQuery] = useState(requestedSearchQuery || '');
+  const [searchMode, setSearchMode] = useState<'category' | 'text'>(
+    requestedSearchQuery?.trim() ? 'text' : 'category'
+  );
+  const [onlyOpenNow, setOnlyOpenNow] = useState(false);
+  const [liveTypingSearch, setLiveTypingSearch] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [places, setPlaces] = useState<PlaceSearchResult[]>([]);
   const [selectedPlace, setSelectedPlace] = useState<PlaceSearchResult | null>(null);
   const [selectedNetworkPost, setSelectedNetworkPost] = useState<
@@ -683,7 +715,14 @@ function RegionalGpsInner({
   const [streetViewTarget, setStreetViewTarget] = useState<google.maps.LatLngLiteral | null>(null);
 
   const lastSearchKeyRef = useRef<string | null>(null);
+  const activeSearchSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
+  const onUpdateCoordinatesRef = useRef(onUpdateCoordinates);
+  onUpdateCoordinatesRef.current = onUpdateCoordinates;
+  const onClearRequestedCategoryRef = useRef(onClearRequestedCategory);
+  onClearRequestedCategoryRef.current = onClearRequestedCategory;
+  const onClearRequestedSearchQueryRef = useRef(onClearRequestedSearchQuery);
+  onClearRequestedSearchQueryRef.current = onClearRequestedSearchQuery;
 
   const radiusMeters = radiusKm * 1000;
 
@@ -724,18 +763,21 @@ function RegionalGpsInner({
     }
   }, [focusedNetworkPost, anchor, map, onClearFocusedNetworkPost]);
 
-  // Sync initial userLocation when obtained
+  // Sync userLocation when obtained or updated by shared live tracking
   useEffect(() => {
-    if (userLocation && !hasAnchoredToGps) {
-      const next = { lat: userLocation.latitude, lng: userLocation.longitude };
+    if (!userLocation) return;
+    const next = { lat: userLocation.latitude, lng: userLocation.longitude };
+    if (!hasAnchoredToGps) {
       setAnchor(next);
       setHasAnchoredToGps(true);
       if (map) {
         map.panTo(next);
         map.setZoom(11);
       }
+    } else if (isControlledWatch && watchEnabled) {
+      setAnchor(next);
     }
-  }, [userLocation, hasAnchoredToGps, map]);
+  }, [userLocation, hasAnchoredToGps, map, isControlledWatch, watchEnabled]);
 
   // Auto-request GPS once on mount if not yet known
   useEffect(() => {
@@ -745,9 +787,9 @@ function RegionalGpsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Real-time GPS watchPosition
+  // Local fallback watchPosition when not controlled by App.tsx
   useEffect(() => {
-    if (!watchEnabled || !('geolocation' in navigator)) {
+    if (isControlledWatch || !localWatchEnabled || !('geolocation' in navigator)) {
       if (watchIdRef.current !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
@@ -765,10 +807,10 @@ function RegionalGpsInner({
             ? Math.round(pos.coords.speed * 3.6)
             : null
         );
-        onUpdateCoordinates({ latitude: next.lat, longitude: next.lng });
+        onUpdateCoordinatesRef.current({ latitude: next.lat, longitude: next.lng });
       },
       () => {
-        setWatchEnabled(false);
+        setLocalWatchEnabled(false);
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
     );
@@ -779,7 +821,7 @@ function RegionalGpsInner({
         watchIdRef.current = null;
       }
     };
-  }, [watchEnabled, onUpdateCoordinates]);
+  }, [isControlledWatch, localWatchEnabled]);
 
   // Fit 20 km radius circle cleanly on demand
   const fitRadiusToViewport = useCallback(
@@ -827,21 +869,34 @@ function RegionalGpsInner({
     []
   );
 
-  // Execute Nearby Search (New) constrained to the 20 km radius circle
+  const stampSyncTime = () => {
+    setLastSyncedAt(
+      new Date().toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    );
+  };
+
+  // Execute Nearby / Open-Now Search (New) constrained to the 20 km radius circle
   const runNearbyCategorySearch = useCallback(
     async (
       catId: string,
       centerPoint: google.maps.LatLngLiteral,
       rKm: number,
+      openNowFilter: boolean,
       force = false
     ) => {
       if (!placesLib) return;
       const cat = NEARBY_CATEGORIES.find((c) => c.id === catId) ?? NEARBY_CATEGORIES[0];
       const clampedMeters = Math.min(Math.max(rKm * 1000, 500), 50000);
-      const reqKey = `nearby|${cat.id}|${centerPoint.lat.toFixed(4)}|${centerPoint.lng.toFixed(4)}|${clampedMeters}`;
+      const reqKey = `nearby|${cat.id}|${centerPoint.lat.toFixed(4)}|${centerPoint.lng.toFixed(4)}|${clampedMeters}|open:${openNowFilter}`;
       if (!force && lastSearchKeyRef.current === reqKey) return;
       lastSearchKeyRef.current = reqKey;
 
+      const seq = ++activeSearchSeqRef.current;
+      setSearchMode('category');
       setActiveCategory(cat.id);
       setIsSearchingPlaces(true);
       setSearchError(null);
@@ -856,6 +911,7 @@ function RegionalGpsInner({
         'rating',
         'userRatingCount',
         'businessStatus',
+        'regularOpeningHours',
         'websiteURI',
         'googleMapsURI',
         'accessibilityOptions',
@@ -864,50 +920,74 @@ function RegionalGpsInner({
       ];
 
       try {
-        const nearbyPromise = placesLib.Place.searchNearby({
-          fields,
-          locationRestriction: {
-            center: centerPoint,
-            radius: clampedMeters,
-          },
-          includedPrimaryTypes: cat.includedPrimaryTypes,
-          maxResultCount: 15,
-          rankPreference: placesLib.SearchNearbyRankPreference.DISTANCE,
-          language: 'pt-BR',
-          region: 'BR',
-          internalUsageAttributionIds: [ATTRIBUTION_ID],
-        });
+        let combinedRaw: google.maps.places.Place[] = [];
 
-        const textPromise = cat.textQuery
-          ? placesLib.Place.searchByText({
-              textQuery: referenceRegion.trim()
-                ? `${cat.textQuery} ${referenceRegion.trim()}`
-                : cat.textQuery,
-              fields,
-              locationBias: {
-                center: centerPoint,
-                radius: clampedMeters,
-              },
-              maxResultCount: 15,
-              language: 'pt-BR',
-              region: 'BR',
-              internalUsageAttributionIds: [ATTRIBUTION_ID],
-            })
-          : null;
+        if (openNowFilter) {
+          const queryTerm = cat.textQuery || cat.label;
+          const { places: openFound } = await placesLib.Place.searchByText({
+            textQuery: referenceRegion.trim()
+              ? `${queryTerm} ${referenceRegion.trim()}`
+              : queryTerm,
+            fields,
+            locationBias: {
+              center: centerPoint,
+              radius: clampedMeters,
+            },
+            isOpenNow: true,
+            maxResultCount: 15,
+            language: 'pt-BR',
+            region: 'BR',
+            internalUsageAttributionIds: [ATTRIBUTION_ID],
+          });
+          combinedRaw = openFound;
+        } else {
+          const nearbyPromise = placesLib.Place.searchNearby({
+            fields,
+            locationRestriction: {
+              center: centerPoint,
+              radius: clampedMeters,
+            },
+            includedPrimaryTypes: cat.includedPrimaryTypes,
+            maxResultCount: 15,
+            rankPreference: placesLib.SearchNearbyRankPreference.DISTANCE,
+            language: 'pt-BR',
+            region: 'BR',
+            internalUsageAttributionIds: [ATTRIBUTION_ID],
+          });
 
-        const [nearbySettled, textSettled] = await Promise.allSettled([
-          nearbyPromise,
-          textPromise ?? Promise.resolve({ places: [] as google.maps.places.Place[] }),
-        ]);
+          const textPromise = cat.textQuery
+            ? placesLib.Place.searchByText({
+                textQuery: referenceRegion.trim()
+                  ? `${cat.textQuery} ${referenceRegion.trim()}`
+                  : cat.textQuery,
+                fields,
+                locationBias: {
+                  center: centerPoint,
+                  radius: clampedMeters,
+                },
+                maxResultCount: 15,
+                language: 'pt-BR',
+                region: 'BR',
+                internalUsageAttributionIds: [ATTRIBUTION_ID],
+              })
+            : null;
 
-        if (nearbySettled.status === 'rejected' && textSettled.status === 'rejected') {
-          throw nearbySettled.reason;
+          const [nearbySettled, textSettled] = await Promise.allSettled([
+            nearbyPromise,
+            textPromise ?? Promise.resolve({ places: [] as google.maps.places.Place[] }),
+          ]);
+
+          if (nearbySettled.status === 'rejected' && textSettled.status === 'rejected') {
+            throw nearbySettled.reason;
+          }
+
+          combinedRaw = [
+            ...(nearbySettled.status === 'fulfilled' ? nearbySettled.value.places : []),
+            ...(textSettled.status === 'fulfilled' ? textSettled.value.places : []),
+          ];
         }
 
-        const combinedRaw: google.maps.places.Place[] = [
-          ...(nearbySettled.status === 'fulfilled' ? nearbySettled.value.places : []),
-          ...(textSettled.status === 'fulfilled' ? textSettled.value.places : []),
-        ];
+        if (seq !== activeSearchSeqRef.current) return;
 
         const deduped: Record<string, PlaceSearchResult> = {};
         for (const rawPlace of combinedRaw) {
@@ -929,12 +1009,10 @@ function RegionalGpsInner({
         });
 
         setPlaces(parsed);
-        if (parsed.length > 0) {
-          setSelectedPlace(parsed[0]);
-        } else {
-          setSelectedPlace(null);
-        }
+        setSelectedPlace(parsed[0] ?? null);
+        stampSyncTime();
       } catch (err) {
+        if (seq !== activeSearchSeqRef.current) return;
         triggerQuotaWarningIfNeeded(err);
         setSearchError(
           err instanceof Error
@@ -942,93 +1020,159 @@ function RegionalGpsInner({
             : `Não foi possível buscar ${cat.label} no raio de ${rKm} km.`
         );
       } finally {
-        setIsSearchingPlaces(false);
+        if (seq === activeSearchSeqRef.current) {
+          setIsSearchingPlaces(false);
+        }
       }
     },
     [placesLib, geometryLib, referenceRegion]
   );
 
-  // Execute Text Search (New) constrained within 20 km
-  const handleCustomTextSearch = async (e?: React.FormEvent) => {
+  // Execute Real-Time Text Search (New) constrained within radius
+  const runTextSearch = useCallback(
+    async (
+      rawQuery: string,
+      centerPoint: google.maps.LatLngLiteral,
+      rKm: number,
+      openNowFilter: boolean,
+      force = false
+    ) => {
+      const q = rawQuery.trim();
+      if (!q || !placesLib) return;
+      const clampedMeters = Math.min(Math.max(rKm * 1000, 500), 50000);
+      const reqKey = `text|${q.toLowerCase()}|${centerPoint.lat.toFixed(4)}|${centerPoint.lng.toFixed(4)}|${clampedMeters}|open:${openNowFilter}`;
+      if (!force && lastSearchKeyRef.current === reqKey) return;
+      lastSearchKeyRef.current = reqKey;
+
+      const seq = ++activeSearchSeqRef.current;
+      setSearchMode('text');
+      setIsSearchingPlaces(true);
+      setSearchError(null);
+
+      try {
+        const { places: found } = await placesLib.Place.searchByText({
+          textQuery: referenceRegion.trim() ? `${q} ${referenceRegion.trim()}` : q,
+          fields: [
+            'id',
+            'displayName',
+            'formattedAddress',
+            'location',
+            'primaryTypeDisplayName',
+            'nationalPhoneNumber',
+            'rating',
+            'userRatingCount',
+            'businessStatus',
+            'regularOpeningHours',
+            'websiteURI',
+            'googleMapsURI',
+            'accessibilityOptions',
+            'parkingOptions',
+            'photos',
+          ],
+          locationBias: {
+            center: centerPoint,
+            radius: clampedMeters,
+          },
+          isOpenNow: openNowFilter || undefined,
+          maxResultCount: 15,
+          language: 'pt-BR',
+          region: 'BR',
+          internalUsageAttributionIds: [ATTRIBUTION_ID],
+        });
+
+        if (seq !== activeSearchSeqRef.current) return;
+
+        const parsed = found
+          .map((p) => normalizePlaceToResult(p, centerPoint, 'Busca Google Maps', geometryLib))
+          .filter((item): item is PlaceSearchResult => Boolean(item))
+          .filter((item) => item.distanceKm <= rKm + 0.5)
+          .sort((a, b) => a.distanceKm - b.distanceKm);
+
+        setPlaces(parsed);
+        if (parsed.length > 0) {
+          setSelectedPlace(parsed[0]);
+          map?.panTo(parsed[0].location);
+        } else {
+          setSelectedPlace(null);
+          setSearchError(
+            `Nenhum resultado encontrado para "${q}"${
+              openNowFilter ? ' aberto agora' : ''
+            } dentro do raio de ${rKm} km.`
+          );
+        }
+        stampSyncTime();
+      } catch (err) {
+        if (seq !== activeSearchSeqRef.current) return;
+        triggerQuotaWarningIfNeeded(err);
+        setSearchError(
+          err instanceof Error
+            ? `Falha na pesquisa em tempo real: ${err.message}`
+            : 'Não foi possível executar a busca em tempo real no Google Maps.'
+        );
+      } finally {
+        if (seq === activeSearchSeqRef.current) {
+          setIsSearchingPlaces(false);
+        }
+      }
+    },
+    [placesLib, geometryLib, referenceRegion, map]
+  );
+
+  const handleCustomTextSearch = (e?: React.FormEvent) => {
     e?.preventDefault();
     const q = customQuery.trim();
-    if (!q || !placesLib) return;
-
-    setIsSearchingPlaces(true);
-    setSearchError(null);
-    lastSearchKeyRef.current = `text|${q}|${anchor.lat.toFixed(4)}|${anchor.lng.toFixed(4)}|${radiusMeters}`;
-
-    try {
-      const { places: found } = await placesLib.Place.searchByText({
-        textQuery: referenceRegion.trim() ? `${q} ${referenceRegion.trim()}` : q,
-        fields: [
-          'id',
-          'displayName',
-          'formattedAddress',
-          'location',
-          'primaryTypeDisplayName',
-          'nationalPhoneNumber',
-          'rating',
-          'userRatingCount',
-          'businessStatus',
-          'websiteURI',
-          'googleMapsURI',
-          'accessibilityOptions',
-          'parkingOptions',
-          'photos',
-        ],
-        locationBias: {
-          center: anchor,
-          radius: Math.min(Math.max(radiusMeters, 500), 50000),
-        },
-        maxResultCount: 15,
-        language: 'pt-BR',
-        region: 'BR',
-        internalUsageAttributionIds: [ATTRIBUTION_ID],
-      });
-
-      const parsed = found
-        .map((p) => normalizePlaceToResult(p, anchor, 'Busca Regional', geometryLib))
-        .filter((item): item is PlaceSearchResult => Boolean(item))
-        .filter((item) => item.distanceKm <= radiusKm + 0.5)
-        .sort((a, b) => a.distanceKm - b.distanceKm);
-
-      setPlaces(parsed);
-      if (parsed.length > 0) {
-        setSelectedPlace(parsed[0]);
-        map?.panTo(parsed[0].location);
-      } else {
-        setSelectedPlace(null);
-        setSearchError(
-          `Nenhum resultado encontrado para "${q}" dentro do raio de ${radiusKm} km.`
-        );
-      }
-    } catch (err) {
-      triggerQuotaWarningIfNeeded(err);
-      setSearchError(
-        err instanceof Error
-          ? `Falha na pesquisa por texto: ${err.message}`
-          : 'Não foi possível executar a busca por texto.'
-      );
-    } finally {
-      setIsSearchingPlaces(false);
-    }
+    if (!q) return;
+    void runTextSearch(q, anchor, radiusKm, onlyOpenNow, true);
   };
 
+  // External category jump (from Chat / Business / Órgãos & Cultura)
   useEffect(() => {
     if (!requestedCategory) return;
+    setSearchMode('category');
     setActiveCategory(requestedCategory);
     if (placesLib) {
-      void runNearbyCategorySearch(requestedCategory, anchor, radiusKm, true);
+      void runNearbyCategorySearch(requestedCategory, anchor, radiusKm, onlyOpenNow, true);
     }
-    onClearRequestedCategory?.();
-  }, [requestedCategory, placesLib, anchor, radiusKm, runNearbyCategorySearch, onClearRequestedCategory]);
+    onClearRequestedCategoryRef.current?.();
+  }, [requestedCategory, placesLib, anchor, radiusKm, onlyOpenNow, runNearbyCategorySearch]);
 
-  // Initial search when places library becomes ready
+  // External free-text search jump (from Chat / Business / Órgãos & Cultura)
   useEffect(() => {
-    if (!placesLib) return;
-    void runNearbyCategorySearch(activeCategory, anchor, radiusKm);
-  }, [placesLib, activeCategory, anchor, radiusKm, runNearbyCategorySearch]);
+    const incoming = requestedSearchQuery?.trim();
+    if (!incoming) return;
+    setCustomQuery(incoming);
+    setSearchMode('text');
+    if (placesLib) {
+      void runTextSearch(incoming, anchor, radiusKm, onlyOpenNow, true);
+    }
+    onClearRequestedSearchQueryRef.current?.();
+  }, [requestedSearchQuery, placesLib, anchor, radiusKm, onlyOpenNow, runTextSearch]);
+
+  // Debounced live real-time search while typing (>= 500 ms, primitive deps only, no error retries)
+  const trimmedQuery = customQuery.trim();
+  const anchorLatKey = anchor.lat.toFixed(4);
+  const anchorLngKey = anchor.lng.toFixed(4);
+  const placesReady = Boolean(placesLib);
+
+  useEffect(() => {
+    if (!placesReady || !liveTypingSearch || trimmedQuery.length < 3) return;
+    const timer = window.setTimeout(() => {
+      void runTextSearch(trimmedQuery, anchor, radiusKm, onlyOpenNow);
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placesReady, liveTypingSearch, trimmedQuery, anchorLatKey, anchorLngKey, radiusKm, onlyOpenNow]);
+
+  // Sync results on GPS movement, radius, or open-now toggle in active search mode
+  useEffect(() => {
+    if (!placesReady) return;
+    if (searchMode === 'text' && trimmedQuery.length > 0) {
+      void runTextSearch(trimmedQuery, anchor, radiusKm, onlyOpenNow);
+      return;
+    }
+    void runNearbyCategorySearch(activeCategory, anchor, radiusKm, onlyOpenNow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placesReady, searchMode, activeCategory, anchorLatKey, anchorLngKey, radiusKm, onlyOpenNow]);
 
   // Compute route via Routes API (modern Route.computeRoutes)
   const handleComputeRoute = useCallback(
@@ -1209,6 +1353,11 @@ function RegionalGpsInner({
                 <Radar className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
                 <span>GPS Regional ({radiusKm} km)</span>
               </h1>
+              {(detectedRegionLabel || referenceRegion.trim()) && (
+                <p className="mt-0.5 text-xs font-medium text-blue-800 truncate max-w-[240px]">
+                  Minha região: {detectedRegionLabel || referenceRegion.trim()}
+                </p>
+              )}
               <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                 Âncora: {anchor.lat.toFixed(5)}, {anchor.lng.toFixed(5)}
                 {gpsAccuracyMeters !== null ? ` · ±${gpsAccuracyMeters} m` : ''}
@@ -1233,18 +1382,28 @@ function RegionalGpsInner({
               type="button"
               onClick={() => {
                 setHasAnchoredToGps(false);
-                onRequestLocation();
+                if (onLocateMyRegion) {
+                  onLocateMyRegion();
+                } else {
+                  onRequestLocation();
+                }
               }}
               disabled={isLocating}
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
               <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isLocating ? 'Localizando...' : 'Meu GPS Atual'}</span>
+              <span>{isLocating ? 'Localizando...' : 'Minha Região'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setWatchEnabled((prev) => !prev)}
+              onClick={() => {
+                if (isControlledWatch) {
+                  onToggleLiveTracking?.();
+                } else {
+                  setLocalWatchEnabled((prev) => !prev);
+                }
+              }}
               className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
                 watchEnabled
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
@@ -1329,30 +1488,93 @@ function RegionalGpsInner({
             />
           </div>
 
-          {/* Busca textual dentro do raio de 20 km */}
-          <form onSubmit={handleCustomTextSearch} className="flex gap-2">
-            <div className="relative flex-1">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={customQuery}
-                onChange={(e) => setCustomQuery(e.target.value)}
-                placeholder={`Ex: UPA, autopeças, cartório em ${radiusKm} km...`}
-                aria-label="Pesquisar texto no raio regional"
-                className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
-              />
+          {/* Busca em tempo real via Google Maps (com debounce e filtro Aberto Agora) */}
+          <div className="space-y-2">
+            <form onSubmit={handleCustomTextSearch} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={customQuery}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setCustomQuery(nextVal);
+                    if (!nextVal.trim()) {
+                      setSearchMode('category');
+                    }
+                  }}
+                  placeholder={`Pesquisa Google Maps em ${radiusKm} km...`}
+                  aria-label="Pesquisar no Google Maps em tempo real"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+                {customQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomQuery('');
+                      setSearchMode('category');
+                    }}
+                    aria-label="Limpar busca"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={!customQuery.trim() || isSearchingPlaces}
+                className="min-h-[40px] rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-slate-300 shrink-0"
+              >
+                Buscar
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={onlyOpenNow}
+                    onChange={(e) => setOnlyOpenNow(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Aberto agora</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={liveTypingSearch}
+                    onChange={(e) => setLiveTypingSearch(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Tempo real ao digitar</span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (searchMode === 'text' && customQuery.trim()) {
+                    void runTextSearch(customQuery, anchor, radiusKm, onlyOpenNow, true);
+                  } else {
+                    void runNearbyCategorySearch(activeCategory, anchor, radiusKm, onlyOpenNow, true);
+                  }
+                }}
+                disabled={isSearchingPlaces}
+                className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${isSearchingPlaces ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{lastSyncedAt ? `Atualizado ${lastSyncedAt}` : 'Atualizar agora'}</span>
+              </button>
             </div>
-            <button
-              type="submit"
-              disabled={!customQuery.trim() || isSearchingPlaces}
-              className="min-h-[40px] rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-slate-300 shrink-0"
-            >
-              Buscar
-            </button>
-          </form>
+          </div>
         </div>
 
         {/* Todos os Atributos Google Maps (Camadas, Tipo, 3D/Tilt, Rotação, Tema) */}
@@ -1502,12 +1724,14 @@ function RegionalGpsInner({
           <div className="flex flex-wrap gap-1.5">
             {NEARBY_CATEGORIES.map((cat) => {
               const IconComp = cat.icon;
-              const isSelected = activeCategory === cat.id;
+              const isSelected = searchMode === 'category' && activeCategory === cat.id;
               return (
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => void runNearbyCategorySearch(cat.id, anchor, radiusKm, true)}
+                  onClick={() =>
+                    void runNearbyCategorySearch(cat.id, anchor, radiusKm, onlyOpenNow, true)
+                  }
                   className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     isSelected
                       ? 'border-blue-600 bg-blue-50 text-blue-800'
@@ -1742,6 +1966,11 @@ function RegionalGpsInner({
                       <span className="text-emerald-700 font-medium">Acessível</span>
                     )}
                   </div>
+                  {place.todayHours && (
+                    <div className="mt-1 text-[11px] text-slate-500 truncate tabular-nums">
+                      {place.todayHours}
+                    </div>
+                  )}
                 </button>
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
@@ -1874,6 +2103,7 @@ function RegionalGpsInner({
                       'rating',
                       'userRatingCount',
                       'businessStatus',
+                      'regularOpeningHours',
                       'websiteURI',
                       'googleMapsURI',
                       'accessibilityOptions',
@@ -2032,6 +2262,11 @@ function RegionalGpsInner({
                       </a>
                     )}
                   </div>
+                  {selectedPlace.todayHours && (
+                    <div className="text-[11px] text-slate-600 tabular-nums">
+                      {selectedPlace.todayHours}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     <button
                       type="button"
@@ -2158,14 +2393,5 @@ export function RegionalGpsMapView(props: RegionalGpsMapViewProps) {
     );
   }
 
-  return (
-    <APIProvider
-      apiKey={GOOGLE_MAPS_API_KEY}
-      language="pt-BR"
-      region="BR"
-      libraries={['maps', 'marker', 'places', 'routes', 'streetView', 'geometry']}
-    >
-      <RegionalGpsInner {...props} />
-    </APIProvider>
-  );
+  return <RegionalGpsInner {...props} />;
 }

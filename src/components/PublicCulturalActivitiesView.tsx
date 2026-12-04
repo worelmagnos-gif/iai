@@ -68,6 +68,7 @@ interface PublicCulturalActivitiesViewProps {
   onRequestLocation: () => void;
   onAskInChat: (prompt: string) => void;
   onOpenGpsCategory: (categoryId: 'civic' | 'cultural') => void;
+  onOpenGpsSearch?: (query: string, categoryId: 'civic' | 'cultural') => void;
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onLaunchToNetwork: (prefill: NetworkComposerPrefill) => void;
 }
@@ -496,6 +497,7 @@ export function PublicCulturalActivitiesView({
   onRequestLocation,
   onAskInChat,
   onOpenGpsCategory,
+  onOpenGpsSearch,
   onAddContact,
   onLaunchToNetwork,
 }: PublicCulturalActivitiesViewProps) {
@@ -909,8 +911,8 @@ export function PublicCulturalActivitiesView({
                   />
                   <span>
                     {isLoadingLiveGuide
-                      ? 'Buscando na região...'
-                      : 'Buscar programação de hoje na Web'}
+                      ? 'Buscando no Maps + Web...'
+                      : 'Buscar hoje (Maps + Web)'}
                   </span>
                 </button>
 
@@ -1168,7 +1170,7 @@ export function PublicCulturalActivitiesView({
           {liveGuideResult && (
             <div className="border-t border-slate-200 pt-4 space-y-3">
               <div className="text-xs text-slate-500 tabular-nums">
-                Agenda consultada em {liveGuideResult.dateIso} · Fontes verificadas via Google Search
+                Agenda consultada em {liveGuideResult.dateIso} · Fontes verificadas via Google Maps e Pesquisa Web
               </div>
               <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
                 {liveGuideResult.summaryText}
@@ -1176,20 +1178,34 @@ export function PublicCulturalActivitiesView({
               {liveGuideResult.groundingLinks.length > 0 && (
                 <div className="border-t border-slate-100 pt-3">
                   <div className="mb-2 text-xs font-semibold text-slate-700">
-                    Portais e fontes encontradas
+                    Locais no Google Maps e portais encontrados
                   </div>
-                  <div className="flex flex-wrap gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {liveGuideResult.groundingLinks.map((link) => (
-                      <a
+                      <div
                         key={link.uri}
-                        href={link.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                       >
-                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span className="max-w-[260px] truncate">{link.title}</span>
-                      </a>
+                        <a
+                          href={link.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 font-medium text-blue-700 hover:underline min-w-0"
+                        >
+                          {link.source === 'maps' ? (
+                            <MapPin className="h-3.5 w-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                          ) : (
+                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{link.title}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </a>
+                        {link.snippets && link.snippets.length > 0 && (
+                          <p className="mt-1 text-[11px] text-slate-600 leading-snug line-clamp-2">
+                            {link.snippets[0]}
+                          </p>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -1230,19 +1246,36 @@ export function PublicCulturalActivitiesView({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filtrar serviço, museu, órgão..."
-              aria-label="Filtrar atividades e eventos"
-              className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-            />
+          <div className="flex w-full sm:w-auto items-center gap-2">
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filtrar serviço, museu, órgão..."
+                aria-label="Filtrar atividades e eventos"
+                className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            {onOpenGpsSearch && searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenGpsSearch(
+                    searchQuery.trim(),
+                    filterTab === 'orgao_publico' ? 'civic' : 'cultural'
+                  )
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Maps</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1343,11 +1376,15 @@ export function PublicCulturalActivitiesView({
                   <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
                     <button
                       type="button"
-                      onClick={() => onOpenGpsCategory(item.gpsCategory)}
+                      onClick={() =>
+                        onOpenGpsSearch
+                          ? onOpenGpsSearch(item.organOrVenue, item.gpsCategory)
+                          : onOpenGpsCategory(item.gpsCategory)
+                      }
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap"
                     >
                       <MapPin className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                      <span>Ver no GPS</span>
+                      <span>Ver no Google Maps</span>
                     </button>
 
                     <button

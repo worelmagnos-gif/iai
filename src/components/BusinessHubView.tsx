@@ -3,6 +3,7 @@ import {
   Building2,
   CarTaxiFront,
   ExternalLink,
+  MapPin,
   MessageSquare,
   Phone,
   Plus,
@@ -20,6 +21,7 @@ interface BusinessHubViewProps {
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onDeleteContact: (id: string) => void;
   onLaunchBusinessChatbot: (prompt: string, preferWebSearch?: boolean) => void;
+  onOpenGpsSearch?: (query: string) => void;
   onLaunchToNetwork?: (prefill: NetworkComposerPrefill) => void;
   onOpenGpsTaxis?: () => void;
 }
@@ -42,6 +44,7 @@ export function BusinessHubView({
   onAddContact,
   onDeleteContact,
   onLaunchBusinessChatbot,
+  onOpenGpsSearch,
   onLaunchToNetwork,
   onOpenGpsTaxis,
 }: BusinessHubViewProps) {
@@ -208,6 +211,17 @@ export function BusinessHubView({
               }
               className="flex-1 min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
             />
+            {onOpenGpsSearch && (
+              <button
+                type="button"
+                disabled={!matchQuery.trim()}
+                onClick={() => onOpenGpsSearch(matchQuery.trim())}
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Pesquisar no Google Maps</span>
+              </button>
+            )}
             <button
               type="submit"
               disabled={!matchQuery.trim()}

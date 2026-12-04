@@ -453,6 +453,7 @@ async function startServer() {
         focus?: unknown;
         dateIso?: unknown;
         query?: unknown;
+        useMaps?: unknown;
         location?: { latitude?: unknown; longitude?: unknown };
       };
 
@@ -465,6 +466,7 @@ async function startServer() {
           ? body.dateIso.trim()
           : new Date().toISOString().slice(0, 10);
       const customQuery = typeof body.query === 'string' ? body.query.trim() : '';
+      const includeMapsGrounding = body.useMaps !== false;
 
       const lat = body.location?.latitude;
       const lng = body.location?.longitude;
@@ -487,7 +489,7 @@ async function startServer() {
             ? 'Foque em atividades culturais gratuitas ou populares (museus, bibliotecas, teatros, centros culturais, exposições, música e cinema).'
             : 'Inclua tanto atividades e atendimentos de órgãos públicos quanto atividades culturais abertas ao público.';
 
-      const prompt = [
+      const webPrompt = [
         `Data de referência: ${dateIso}.`,
         `Pesquise e organize em português do Brasil ${locationContext}.`,
         focusInstruction,
@@ -501,10 +503,23 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const response = await withRetry(() =>
+      const mapsPrompt = [
+        `Data de referência: ${dateIso}.`,
+        `Via Google Maps em tempo real, liste locais reais ${locationContext}.`,
+        focus === 'orgaos_publicos'
+          ? 'Busque órgãos públicos próximos (Prefeitura, Poupatempo/SAC, CRAS, Defensoria Pública, UBS, Procon, SINE) com endereço e avaliação quando disponível.'
+          : focus === 'cultural'
+            ? 'Busque espaços culturais ativos próximos (museus, bibliotecas públicas, centros culturais, teatros, galerias e espaços de eventos) com endereço e avaliação.'
+            : 'Busque principais órgãos públicos de atendimento ao cidadão e espaços culturais ativos próximos com endereço.',
+        customQuery ? `Priorize resultados relacionados a: "${customQuery}".` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const webPromise = withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: prompt,
+          contents: webPrompt,
           config: {
             tools: [{ googleSearch: {} }],
             thinkingConfig: {
@@ -514,11 +529,74 @@ async function startServer() {
         })
       );
 
-      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      const groundingLinks = extractGroundingLinks(groundingChunks);
+      const mapsConfig: Record<string, unknown> = {
+        tools: [{ googleMaps: {} }],
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+      };
+      if (hasCoords) {
+        mapsConfig.toolConfig = {
+          retrievalConfig: {
+            latLng: {
+              latitude: lat as number,
+              longitude: lng as number,
+            },
+          },
+        };
+      }
+
+      const mapsPromise = includeMapsGrounding
+        ? withRetry(() =>
+            ai.models.generateContent({
+              model: MODEL_NAME,
+              contents: mapsPrompt,
+              config: mapsConfig as Parameters<typeof ai.models.generateContent>[0]['config'],
+            })
+          )
+        : Promise.resolve(null);
+
+      const [webSettled, mapsSettled] = await Promise.allSettled([webPromise, mapsPromise]);
+
+      if (webSettled.status === 'rejected' && mapsSettled.status === 'rejected') {
+        throw webSettled.reason;
+      }
+
+      const webLinks =
+        webSettled.status === 'fulfilled'
+          ? extractGroundingLinks(webSettled.value.candidates?.[0]?.groundingMetadata?.groundingChunks)
+          : [];
+      const mapsLinks =
+        mapsSettled.status === 'fulfilled' && mapsSettled.value
+          ? extractGroundingLinks(
+              mapsSettled.value.candidates?.[0]?.groundingMetadata?.groundingChunks
+            )
+          : [];
+
+      const seenUris = new Set<string>();
+      const groundingLinks: GroundingLink[] = [];
+      for (const link of [...mapsLinks, ...webLinks]) {
+        if (!seenUris.has(link.uri)) {
+          seenUris.add(link.uri);
+          groundingLinks.push(link);
+        }
+      }
+
+      const webText = webSettled.status === 'fulfilled' ? (webSettled.value.text ?? '').trim() : '';
+      const mapsText =
+        mapsSettled.status === 'fulfilled' && mapsSettled.value
+          ? (mapsSettled.value.text ?? '').trim()
+          : '';
+
+      const combinedText = [
+        webText,
+        mapsText ? `--- Locais verificados no Google Maps (tempo real) ---\n${mapsText}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       res.json({
-        summaryText: response.text ?? '',
+        summaryText: combinedText,
         groundingLinks,
         generatedAt: new Date().toISOString(),
         dateIso,
