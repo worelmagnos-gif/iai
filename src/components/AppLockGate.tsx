@@ -10,8 +10,10 @@ import {
   KeyRound,
   Lock,
   Mail,
+  Monitor,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -20,11 +22,13 @@ import type { SavedIaSummary, UserPrivateDetails, UserProfile } from '../types';
 import {
   enrollPlatformBiometric,
   generateSaltHex,
+  hashAccessSecret,
   hashPattern,
   isPlatformBiometricsSupported,
   saveAccessLockConfig,
   verifyPatternNodes,
   verifyPlatformBiometric,
+  verifySitePassword,
   type AccessLockConfig,
 } from '../services/accessLockService';
 import {
@@ -37,7 +41,9 @@ import {
 import { formatCpf, isValidCpf, normalizeCpf } from '../utils/cpf';
 import type { AuthModalMode } from './AuthModal';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
+import { LegalDocsView, type LegalDocTab } from './LegalDocsView';
 import { PatternLockPad } from './PatternLockPad';
+import { PWAInstallButton } from './PWAInstallButton';
 import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 interface AppLockGateProps {
@@ -48,6 +54,8 @@ interface AppLockGateProps {
   userDisplayName?: string;
   isReconfiguring?: boolean;
   exitNotice?: string | null;
+  activeSurface?: 'site' | 'mobile';
+  onSwitchSurface?: (surface: 'site' | 'mobile') => void;
   onDismissExitNotice?: () => void;
   onSelectIaScope: (scopeKey: string) => void;
   onOpenAuthModal: (mode: AuthModalMode) => void;
@@ -59,7 +67,7 @@ interface AppLockGateProps {
   onUnlocked: (config: AccessLockConfig) => void;
 }
 
-type GateTab = 'pattern' | 'cpf';
+type GateTab = 'pattern' | 'cpf' | 'site-password';
 type SetupStage = 'draw-1' | 'draw-2' | 'enroll-digital';
 
 export function AppLockGate({
@@ -70,6 +78,8 @@ export function AppLockGate({
   userDisplayName,
   isReconfiguring = false,
   exitNotice = null,
+  activeSurface = 'site',
+  onSwitchSurface,
   onDismissExitNotice,
   onSelectIaScope,
   onOpenAuthModal,
@@ -77,9 +87,18 @@ export function AppLockGate({
   onCpfAuthenticated,
   onUnlocked,
 }: AppLockGateProps) {
-  const isSetupMode = isReconfiguring || !existingConfig || !existingConfig.enabled;
+  const isSiteSurface = activeSurface === 'site';
+  const hasExistingPattern = Boolean(
+    existingConfig?.enabled && existingConfig?.patternHash && existingConfig?.patternSalt
+  );
+  const hasExistingSitePassword = Boolean(
+    existingConfig?.enabled && existingConfig?.passwordHash && existingConfig?.passwordSalt
+  );
+  const isSetupMode = isReconfiguring || !hasExistingPattern;
 
-  const [activeTab, setActiveTab] = useState<GateTab>('pattern');
+  const [activeTab, setActiveTab] = useState<GateTab>(() =>
+    isSiteSurface ? (hasExistingSitePassword ? 'site-password' : 'cpf') : 'pattern'
+  );
   const [setupStage, setSetupStage] = useState<SetupStage>('draw-1');
   const [firstPattern, setFirstPattern] = useState<number[]>([]);
   const [confirmedPattern, setConfirmedPattern] = useState<number[]>([]);
@@ -97,8 +116,14 @@ export function AppLockGate({
   const [showPassword, setShowPassword] = useState(false);
   const [cpfAuthError, setCpfAuthError] = useState<AuthActionError | null>(null);
 
+  // Site local password tab state (used on Versão Site)
+  const [sitePasswordInput, setSitePasswordInput] = useState('');
+  const [siteConfirmPasswordInput, setSiteConfirmPasswordInput] = useState('');
+  const [showSitePassword, setShowSitePassword] = useState(false);
+
   const [isBusy, setIsBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [legalDocModal, setLegalDocModal] = useState<LegalDocTab | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -118,9 +143,27 @@ export function AppLockGate({
     setPatternVerified(false);
     setDigitalVerified(false);
     setEnrolledCredentialId(undefined);
+    setSitePasswordInput('');
+    setSiteConfirmPasswordInput('');
     setFeedbackError(null);
     setBiometricUnavailableInSession(false);
   }, [lockScopeKey]);
+
+  useEffect(() => {
+    setFeedbackError(null);
+    setCpfAuthError(null);
+    if (isSiteSurface) {
+      if (isReconfiguring) {
+        setActiveTab('site-password');
+      } else {
+        setActiveTab((prev) =>
+          prev === 'pattern' ? (hasExistingSitePassword ? 'site-password' : 'cpf') : prev
+        );
+      }
+    } else if (activeTab === 'site-password') {
+      setActiveTab('pattern');
+    }
+  }, [isSiteSurface, isReconfiguring, hasExistingSitePassword, activeTab]);
 
   const buildAndSaveSetupConfig = async (
     nodes: number[],
@@ -133,12 +176,75 @@ export function AppLockGate({
       enabled: true,
       patternHash,
       patternSalt: salt,
+      passwordHash: existingConfig?.passwordHash,
+      passwordSalt: existingConfig?.passwordSalt,
       digitalMethod: method,
-      credentialId,
+      credentialId: credentialId ?? existingConfig?.credentialId,
       updatedAt: new Date().toISOString(),
     };
     saveAccessLockConfig(nextConfig, lockScopeKey);
     return nextConfig;
+  };
+
+  const handleSitePasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setFeedbackError(null);
+
+    const isCreatingOrUpdating = isReconfiguring || !hasExistingSitePassword;
+
+    if (isCreatingOrUpdating) {
+      if (sitePasswordInput.length < 6) {
+        setFeedbackError('A senha de acesso na Versão Site deve ter no mínimo 6 caracteres.');
+        return;
+      }
+      if (sitePasswordInput !== siteConfirmPasswordInput) {
+        setFeedbackError('As senhas informadas não conferem.');
+        return;
+      }
+
+      setIsBusy(true);
+      try {
+        const salt = generateSaltHex();
+        const passwordHash = await hashAccessSecret(sitePasswordInput, salt);
+        const nextConfig: AccessLockConfig = {
+          enabled: true,
+          patternHash: existingConfig?.patternHash ?? '',
+          patternSalt: existingConfig?.patternSalt ?? '',
+          passwordHash,
+          passwordSalt: salt,
+          digitalMethod:
+            existingConfig?.digitalMethod === 'webauthn' && existingConfig?.credentialId
+              ? 'webauthn'
+              : 'password_only',
+          credentialId: existingConfig?.credentialId,
+          updatedAt: new Date().toISOString(),
+        };
+        saveAccessLockConfig(nextConfig, lockScopeKey);
+        onUnlocked(nextConfig);
+      } finally {
+        setIsBusy(false);
+      }
+      return;
+    }
+
+    if (!sitePasswordInput) {
+      setFeedbackError('Digite a senha obrigatória para abrir a Versão Site.');
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const ok = await verifySitePassword(sitePasswordInput, existingConfig);
+      if (!ok) {
+        setFeedbackError('Senha incorreta para este acesso. Tente novamente ou entre com CPF e Senha.');
+        return;
+      }
+      if (existingConfig) {
+        onUnlocked(existingConfig);
+      }
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const handlePatternComplete = async (nodes: number[]) => {
@@ -366,8 +472,8 @@ export function AppLockGate({
   const cpfValid = cpfReady && isValidCpf(cpfDigits);
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-slate-50 px-4 py-8 text-slate-900">
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
+    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 sm:py-8">
+      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-7">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900">IAI Magnos</h1>
@@ -404,42 +510,215 @@ export function AppLockGate({
             role="tablist"
             aria-label="Modo de acesso ao aplicativo"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'pattern'}
-              onClick={() => {
-                setActiveTab('pattern');
-                setCpfAuthError(null);
-              }}
-              className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
-                activeTab === 'pattern'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Padrão e Digital
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'cpf'}
-              onClick={() => {
-                setActiveTab('cpf');
-                setFeedbackError(null);
-              }}
-              className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
-                activeTab === 'cpf'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              CPF e Senha
-            </button>
+            {isSiteSurface ? (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'cpf'}
+                  onClick={() => {
+                    setActiveTab('cpf');
+                    setFeedbackError(null);
+                  }}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                    activeTab === 'cpf'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  CPF e Senha
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'site-password'}
+                  onClick={() => {
+                    setActiveTab('site-password');
+                    setCpfAuthError(null);
+                  }}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                    activeTab === 'site-password'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {hasExistingSitePassword ? 'Senha do Site' : 'Definir Senha Local'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'pattern'}
+                  onClick={() => {
+                    setActiveTab('pattern');
+                    setCpfAuthError(null);
+                  }}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                    activeTab === 'pattern'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Padrão e Digital
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'cpf'}
+                  onClick={() => {
+                    setActiveTab('cpf');
+                    setFeedbackError(null);
+                  }}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                    activeTab === 'cpf'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  CPF e Senha
+                </button>
+              </>
+            )}
           </div>
         )}
 
-        {activeTab === 'pattern' && (
+        {isSiteSurface && activeTab === 'site-password' && (
+          <form onSubmit={(e) => void handleSitePasswordSubmit(e)} className="mt-4 space-y-4">
+            {savedIaList.length > 0 && !isReconfiguring && (
+              <div>
+                <label
+                  htmlFor="ia-scope-select-site"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Selecionar conta deste navegador
+                </label>
+                <select
+                  id="ia-scope-select-site"
+                  value={lockScopeKey}
+                  onChange={(e) => onSelectIaScope(e.target.value)}
+                  className="mt-1.5 w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                >
+                  {savedIaList.map((ia) => (
+                    <option key={ia.uid} value={ia.uid}>
+                      {ia.aiName} ({ia.cpfMasked})
+                    </option>
+                  ))}
+                  <option value="local">Sessão local sem CPF</option>
+                </select>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950 leading-relaxed">
+              <div className="font-semibold text-blue-900">
+                Versão Site · Senha obrigatória (sem desenho de padrão)
+              </div>
+              <p className="mt-0.5 text-blue-800">
+                {isReconfiguring || !hasExistingSitePassword
+                  ? 'Defina uma senha de acesso para proteger este portal no computador. O desenho de padrão 3×3 fica restrito à Versão Mobile.'
+                  : 'Digite a senha cadastrada para desbloquear o portal. O padrão 3×3 não é exigido na Versão Site.'}
+              </p>
+            </div>
+
+            {feedbackError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>{feedbackError}</span>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="site-gate-pass-input"
+                className="block text-xs font-medium text-slate-700"
+              >
+                {isReconfiguring || !hasExistingSitePassword
+                  ? 'Nova senha do Site (mínimo 6 caracteres)'
+                  : 'Senha de acesso do Site'}
+              </label>
+              <div className="relative mt-1.5">
+                <Lock
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  id="site-gate-pass-input"
+                  type={showSitePassword ? 'text' : 'password'}
+                  autoComplete={
+                    isReconfiguring || !hasExistingSitePassword ? 'new-password' : 'current-password'
+                  }
+                  required
+                  minLength={isReconfiguring || !hasExistingSitePassword ? 6 : 1}
+                  value={sitePasswordInput}
+                  onChange={(e) => setSitePasswordInput(e.target.value)}
+                  placeholder="Digite a senha obrigatória"
+                  className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSitePassword((prev) => !prev)}
+                  aria-label={showSitePassword ? 'Ocultar senha' : 'Mostrar senha'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  {showSitePassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {(isReconfiguring || !hasExistingSitePassword) && (
+              <div>
+                <label
+                  htmlFor="site-gate-confirm-pass-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Confirmar senha do Site
+                </label>
+                <div className="relative mt-1.5">
+                  <KeyRound
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="site-gate-confirm-pass-input"
+                    type={showSitePassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={siteConfirmPasswordInput}
+                    onChange={(e) => setSiteConfirmPasswordInput(e.target.value)}
+                    placeholder="Repita a senha"
+                    className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
+            >
+              <span>
+                {isBusy
+                  ? 'Validando...'
+                  : isReconfiguring || !hasExistingSitePassword
+                    ? 'Salvar senha e abrir Site'
+                    : 'Entrar no Site'}
+              </span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </form>
+        )}
+
+        {!isSiteSurface && activeTab === 'pattern' && (
           <>
             {savedIaList.length > 0 && !isReconfiguring && (
               <div className="mt-4">
@@ -708,7 +987,7 @@ export function AppLockGate({
                 value={cpfInput}
                 onChange={(e) => setCpfInput(formatCpf(e.target.value))}
                 placeholder="000.000.000-00"
-                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-base sm:text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
@@ -729,7 +1008,7 @@ export function AppLockGate({
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Digite a senha desta IA"
-                  className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                  className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -782,7 +1061,7 @@ export function AppLockGate({
           <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5">
             <FederalCpfPolicyBox
               cpfValue={activeTab === 'cpf' ? cpfInput : undefined}
-              cpfMasked={activeTab === 'pattern' ? activeIaSummary?.cpfMasked : undefined}
+              cpfMasked={activeTab !== 'cpf' ? activeIaSummary?.cpfMasked : undefined}
               aiName={activeIaSummary?.aiName}
               compact
               showPortalLink={false}
@@ -819,7 +1098,78 @@ export function AppLockGate({
             </button>
           </div>
         )}
+
+        <div className="mt-5 border-t border-slate-100 pt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <button
+              type="button"
+              onClick={() => setLegalDocModal('privacidade')}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Política de Privacidade
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setLegalDocModal('termos')}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Termos de Uso
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setLegalDocModal('google')}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Docs Google
+            </button>
+            {onSwitchSurface && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => onSwitchSurface(isSiteSurface ? 'mobile' : 'site')}
+                  className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline"
+                >
+                  {isSiteSurface ? (
+                    <>
+                      <Smartphone className="h-3 w-3" aria-hidden="true" />
+                      <span>Versão Mobile</span>
+                    </>
+                  ) : (
+                    <>
+                      <Monitor className="h-3 w-3" aria-hidden="true" />
+                      <span>Versão Site</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+          <PWAInstallButton compact />
+        </div>
       </div>
+
+      {legalDocModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Documentação legal e Google"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLegalDocModal(null);
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6 shadow-2xl">
+            <LegalDocsView
+              compact
+              initialTab={legalDocModal}
+              onClose={() => setLegalDocModal(null)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

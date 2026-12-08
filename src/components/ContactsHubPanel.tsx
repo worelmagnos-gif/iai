@@ -21,6 +21,7 @@ interface ContactsHubPanelProps {
   onDeleteContact: (id: string) => void;
   onAskChatbotAboutContact: (entry: ContactHubEntry) => void;
   onOpenGpsTaxis?: () => void;
+  forceDrawerOnly?: boolean;
 }
 
 const CATEGORIES = [
@@ -56,6 +57,7 @@ export function ContactsHubPanel({
   onDeleteContact,
   onAskChatbotAboutContact,
   onOpenGpsTaxis,
+  forceDrawerOnly = false,
 }: ContactsHubPanelProps) {
   const [scaleFilter, setScaleFilter] = useState<'todas' | SearchScale>('todas');
   const [query, setQuery] = useState('');
@@ -414,10 +416,12 @@ export function ContactsHubPanel({
 
   return (
     <>
-      <aside className="hidden xl:block w-[312px] shrink-0 h-full">{content}</aside>
+      {!forceDrawerOnly && (
+        <aside className="hidden xl:block w-[312px] shrink-0 h-full">{content}</aside>
+      )}
 
       {isOpen && (
-        <div className="fixed inset-0 z-40 flex justify-end xl:hidden">
+        <div className={`fixed inset-0 z-50 flex justify-end ${forceDrawerOnly ? '' : 'xl:hidden'}`}>
           <div
             className="fixed inset-0 bg-slate-900/40"
             onClick={onClose}

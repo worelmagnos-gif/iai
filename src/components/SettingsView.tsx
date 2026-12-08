@@ -6,23 +6,27 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Fingerprint,
   GitBranch,
   Globe,
   KeyRound,
   Lock,
   Mail,
+  Monitor,
   Phone,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ConfirmationResult, RecaptchaVerifier, User as FirebaseUser } from 'firebase/auth';
-import type { UserPrivateDetails, UserProfile } from '../types';
+import type { AppSurfaceMode, UserPrivateDetails, UserProfile } from '../types';
 import {
   enrollPlatformBiometric,
   generateSaltHex,
+  hashAccessSecret,
   hashPattern,
   isPlatformBiometricsSupported,
   matchesCurrentAccountPattern,
@@ -52,7 +56,9 @@ import {
 import { formatPhoneInput, maskPhoneDisplay } from '../utils/phone';
 import type { AuthModalMode } from './AuthModal';
 import { FederalCpfPolicyBox } from './FederalCpfPolicyBox';
+import type { LegalDocTab } from './LegalDocsView';
 import { PatternLockPad } from './PatternLockPad';
+import { PWAInstallButton } from './PWAInstallButton';
 import { UniquePatternPolicyBox } from './UniquePatternPolicyBox';
 
 type SettingsMsgState = {
@@ -95,6 +101,10 @@ interface SettingsViewProps {
   onUpdatePrivateDetails: (details: UserPrivateDetails) => void;
   onOpenAuthModal: (mode: AuthModalMode) => void;
   onLockApp: () => void;
+  surfacePreference?: AppSurfaceMode;
+  activeSurface?: 'site' | 'mobile';
+  onChangeSurfacePreference?: (mode: AppSurfaceMode) => void;
+  onOpenLegal?: (docTab?: LegalDocTab) => void;
 }
 
 export function SettingsView({
@@ -109,8 +119,21 @@ export function SettingsView({
   onUpdatePrivateDetails,
   onOpenAuthModal,
   onLockApp,
+  surfacePreference = 'auto',
+  activeSurface = 'site',
+  onChangeSurfacePreference,
+  onOpenLegal,
 }: SettingsViewProps) {
-  // Pattern change state
+  const isSiteSurface = activeSurface === 'site';
+
+  // Site access password state (Versão Site)
+  const [siteLockPass, setSiteLockPass] = useState('');
+  const [siteLockConfirm, setSiteLockConfirm] = useState('');
+  const [showSiteLockPass, setShowSiteLockPass] = useState(false);
+  const [siteLockMsg, setSiteLockMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isSavingSiteLock, setIsSavingSiteLock] = useState(false);
+
+  // Pattern change state (Versão Mobile)
   const [patternStage, setPatternStage] = useState<'draw-1' | 'draw-2'>('draw-1');
   const [firstPattern, setFirstPattern] = useState<number[]>([]);
   const [confirmedPattern, setConfirmedPattern] = useState<number[]>([]);
@@ -321,6 +344,54 @@ export function SettingsView({
       setPatternMsg({ type: 'err', text: mapAuthError(err).message });
     } finally {
       setIsSavingPattern(false);
+    }
+  };
+
+  const handleSaveSiteLockPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setSiteLockMsg(null);
+    if (siteLockPass.length < 6) {
+      setSiteLockMsg({
+        type: 'err',
+        text: 'A senha de acesso do Site deve ter no mínimo 6 caracteres.',
+      });
+      return;
+    }
+    if (siteLockPass !== siteLockConfirm) {
+      setSiteLockMsg({
+        type: 'err',
+        text: 'As senhas informadas não conferem.',
+      });
+      return;
+    }
+
+    setIsSavingSiteLock(true);
+    try {
+      const salt = generateSaltHex();
+      const passwordHash = await hashAccessSecret(siteLockPass, salt);
+      const nextCfg: AccessLockConfig = {
+        enabled: true,
+        patternHash: lockConfig?.patternHash ?? '',
+        patternSalt: lockConfig?.patternSalt ?? '',
+        passwordHash,
+        passwordSalt: salt,
+        digitalMethod:
+          lockConfig?.digitalMethod === 'webauthn' && lockConfig.credentialId
+            ? 'webauthn'
+            : 'password_only',
+        credentialId: lockConfig?.credentialId,
+        updatedAt: new Date().toISOString(),
+      };
+      saveAccessLockConfig(nextCfg, authUser?.uid || lockScopeKey);
+      onUpdateLockConfig(nextCfg);
+      setSiteLockPass('');
+      setSiteLockConfirm('');
+      setSiteLockMsg({
+        type: 'ok',
+        text: 'Senha obrigatória da Versão Site salva com sucesso.',
+      });
+    } finally {
+      setIsSavingSiteLock(false);
     }
   };
 
@@ -777,10 +848,14 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
           <div>
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
-              Configurações Padrões e Segurança
+              {isSiteSurface
+                ? 'Configurações de Segurança e Senha (Versão Site)'
+                : 'Configurações Padrões e Segurança'}
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Crie um novo padrão único para esta conta, altere a senha e gerencie Gmail, telefone e GitHub.
+              {isSiteSurface
+                ? 'Na Versão Site o acesso exige senha obrigatória (desenho de padrão 3×3 desnecessário). Gerencie também Gmail, telefone e GitHub.'
+                : 'Crie um novo padrão único para esta conta, altere a senha e gerencie Gmail, telefone e GitHub.'}
             </p>
           </div>
           <button
@@ -793,145 +868,360 @@ export function SettingsView({
           </button>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-          {/* Coluna Esquerda: Padrão e Digital */}
-          <div className="space-y-5 lg:col-span-6">
-            <section
-              ref={patternSectionRef}
-              id="config-padrao-unico"
-              className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Configurações Padrões — Novo Padrão Único da Conta (Grade 3×3)
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                    {userProfile
-                      ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
-                      : 'Sessão local neste dispositivo'}
-                  </p>
-                </div>
-                <ShieldCheck className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
-              </div>
-
-              <UniquePatternPolicyBox
-                accountLabel={
-                  userProfile
-                    ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
-                    : 'Sessão local neste dispositivo'
-                }
-                lockConfig={lockConfig}
-                insideDefaultSettings
-                compact
-              />
-
-              {patternMsg && (
-                <div
-                  role={patternMsg.type === 'err' ? 'alert' : 'status'}
-                  className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
-                    patternMsg.type === 'ok'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : 'border-amber-200 bg-amber-50 text-amber-950'
-                  }`}
-                >
-                  {patternMsg.type === 'ok' ? (
-                    <CheckCircle2
-                      className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <AlertTriangle
-                      className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>{patternMsg.text}</span>
-                </div>
-              )}
-
-              <div className="text-center">
-                <p className="text-xs font-medium text-slate-700">
-                  {confirmedPattern.length >= 4
-                    ? 'Novo padrão confirmado. Clique em Salvar novo padrão.'
-                    : patternStage === 'draw-1'
-                      ? '1. Desenhe o novo padrão desta conta/CPF (mínimo 4 pontos)'
-                      : '2. Desenhe novamente para confirmar o novo padrão'}
+        {(onChangeSurfacePreference || onOpenLegal) && (
+          <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Organização de Versão Mobile e Versão Site + Documentação Google
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Alterne entre o aplicativo móvel (barra inferior ergonômica e PWA instalável) e o portal web completo para desktop, ou consulte os documentos oficiais exigidos pelo Google.
                 </p>
               </div>
+              <PWAInstallButton />
+            </div>
 
-              <PatternLockPad
-                status={patternStatus}
-                disabled={isSavingPattern}
-                onComplete={(nodes) => void handlePatternComplete(nodes)}
-              />
+            {onChangeSurfacePreference && (
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    {
+                      id: 'auto',
+                      label: `Automático (${activeSurface === 'mobile' ? 'Mobile ativo' : 'Site ativo'})`,
+                    },
+                    { id: 'site', label: 'Versão Site (Desktop Web)' },
+                    { id: 'mobile', label: 'Versão Mobile (App Touch)' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeSurfacePreference(opt.id)}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      surfacePreference === opt.id
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.id === 'mobile' ? (
+                      <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
-              <div className="flex items-center gap-2.5 pt-1">
+            {onOpenLegal && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
                 <button
                   type="button"
-                  onClick={resetPatternForm}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => onOpenLegal('privacidade')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Limpar</span>
+                  <ShieldCheck className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Política de Privacidade</span>
                 </button>
                 <button
                   type="button"
-                  disabled={confirmedPattern.length < 4 || isSavingPattern}
-                  onClick={() => void handleSaveNewPattern()}
-                  className="flex-1 min-h-[40px] items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => onOpenLegal('termos')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
                 >
-                  {isSavingPattern ? 'Salvando padrão...' : 'Salvar novo padrão'}
+                  <FileText className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Termos de Uso</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('google')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Documentação Google (OAuth, Maps e Play)</span>
                 </button>
               </div>
-            </section>
+            )}
+          </section>
+        )}
 
-            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Biometria / Digital (quando disponível)
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {bioSupported === false
-                      ? 'Leitor biométrico não detectado nesta janela/dispositivo.'
-                      : hasWebAuthnLinked
-                        ? 'Digital vinculada ao padrão atual.'
-                        : 'Opcional: combine sua digital com o padrão para abrir o app.'}
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+          {/* Coluna Esquerda: Senha do Site (Versão Site) ou Padrão e Digital (Versão Mobile) */}
+          <div className="space-y-5 lg:col-span-6">
+            {isSiteSurface ? (
+              <section
+                ref={patternSectionRef}
+                id="config-padrao-unico"
+                className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Senha Obrigatória de Acesso — Versão Site
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                      {userProfile
+                        ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                        : 'Sessão local neste navegador'}
+                    </p>
+                  </div>
+                  <Lock className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+                </div>
+
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs leading-relaxed text-blue-950">
+                  <div className="font-semibold text-blue-900">
+                    {lockConfig?.passwordHash
+                      ? 'Senha de bloqueio do Site ativa'
+                      : 'Defina uma senha de bloqueio para este navegador'}
+                  </div>
+                  <p className="mt-0.5 text-blue-800">
+                    Na Versão Site, o desbloqueio e o cadastro exigem senha. O desenho de padrão 3×3 é dispensado no portal web e fica disponível apenas na Versão Mobile.
                   </p>
                 </div>
-                <Fingerprint className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
-              </div>
 
-              {bioMsg && (
-                <div
-                  role={bioMsg.type === 'err' ? 'alert' : 'status'}
-                  className={`rounded-lg border p-3 text-xs ${
-                    bioMsg.type === 'ok'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : 'border-amber-200 bg-amber-50 text-amber-950'
-                  }`}
+                {siteLockMsg && (
+                  <div
+                    role={siteLockMsg.type === 'err' ? 'alert' : 'status'}
+                    className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
+                      siteLockMsg.type === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                        : 'border-amber-200 bg-amber-50 text-amber-950'
+                    }`}
+                  >
+                    {siteLockMsg.type === 'ok' ? (
+                      <CheckCircle2
+                        className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{siteLockMsg.text}</span>
+                  </div>
+                )}
+
+                <form onSubmit={(e) => void handleSaveSiteLockPassword(e)} className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="cfg-site-lock-pass"
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        {lockConfig?.passwordHash
+                          ? 'Nova senha de bloqueio do Site'
+                          : 'Senha obrigatória do Site (mín. 6 caracteres)'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowSiteLockPass((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900"
+                      >
+                        {showSiteLockPass ? (
+                          <>
+                            <EyeOff className="h-3 w-3" aria-hidden="true" />
+                            <span>Ocultar</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" aria-hidden="true" />
+                            <span>Mostrar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <input
+                      id="cfg-site-lock-pass"
+                      type={showSiteLockPass ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={siteLockPass}
+                      onChange={(e) => setSiteLockPass(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="mt-1 w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="cfg-site-lock-confirm"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Confirmar senha do Site
+                    </label>
+                    <input
+                      id="cfg-site-lock-confirm"
+                      type={showSiteLockPass ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={siteLockConfirm}
+                      onChange={(e) => setSiteLockConfirm(e.target.value)}
+                      placeholder="Repita a senha"
+                      className="mt-1 w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingSiteLock}
+                    className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {isSavingSiteLock
+                        ? 'Salvando senha...'
+                        : lockConfig?.passwordHash
+                          ? 'Atualizar senha do Site'
+                          : 'Salvar senha obrigatória do Site'}
+                    </span>
+                  </button>
+                </form>
+              </section>
+            ) : (
+              <>
+                <section
+                  ref={patternSectionRef}
+                  id="config-padrao-unico"
+                  className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
                 >
-                  {bioMsg.text}
-                </div>
-              )}
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Configurações Padrões — Novo Padrão Único da Conta (Grade 3×3)
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                        {userProfile
+                          ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                          : 'Sessão local neste dispositivo'}
+                      </p>
+                    </div>
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+                  </div>
 
-              <button
-                type="button"
-                disabled={isUpdatingBio || (bioSupported === false && !hasWebAuthnLinked)}
-                onClick={() => void handleToggleDigital()}
-                className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                <span>
-                  {isUpdatingBio
-                    ? 'Processando...'
-                    : hasWebAuthnLinked
-                      ? 'Desativar Digital'
-                      : 'Vincular Digital deste dispositivo'}
-                </span>
-              </button>
-            </section>
+                  <UniquePatternPolicyBox
+                    accountLabel={
+                      userProfile
+                        ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                        : 'Sessão local neste dispositivo'
+                    }
+                    lockConfig={lockConfig}
+                    insideDefaultSettings
+                    compact
+                  />
+
+                  {patternMsg && (
+                    <div
+                      role={patternMsg.type === 'err' ? 'alert' : 'status'}
+                      className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
+                        patternMsg.type === 'ok'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                          : 'border-amber-200 bg-amber-50 text-amber-950'
+                      }`}
+                    >
+                      {patternMsg.type === 'ok' ? (
+                        <CheckCircle2
+                          className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{patternMsg.text}</span>
+                    </div>
+                  )}
+
+                  <div className="text-center">
+                    <p className="text-xs font-medium text-slate-700">
+                      {confirmedPattern.length >= 4
+                        ? 'Novo padrão confirmado. Clique em Salvar novo padrão.'
+                        : patternStage === 'draw-1'
+                          ? '1. Desenhe o novo padrão desta conta/CPF (mínimo 4 pontos)'
+                          : '2. Desenhe novamente para confirmar o novo padrão'}
+                    </p>
+                  </div>
+
+                  <PatternLockPad
+                    status={patternStatus}
+                    disabled={isSavingPattern}
+                    onComplete={(nodes) => void handlePatternComplete(nodes)}
+                  />
+
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={resetPatternForm}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Limpar</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={confirmedPattern.length < 4 || isSavingPattern}
+                      onClick={() => void handleSaveNewPattern()}
+                      className="flex-1 min-h-[40px] items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isSavingPattern ? 'Salvando padrão...' : 'Salvar novo padrão'}
+                    </button>
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Biometria / Digital (quando disponível)
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {bioSupported === false
+                          ? 'Leitor biométrico não detectado nesta janela/dispositivo.'
+                          : hasWebAuthnLinked
+                            ? 'Digital vinculada ao padrão atual.'
+                            : 'Opcional: combine sua digital com o padrão para abrir o app.'}
+                      </p>
+                    </div>
+                    <Fingerprint className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+                  </div>
+
+                  {bioMsg && (
+                    <div
+                      role={bioMsg.type === 'err' ? 'alert' : 'status'}
+                      className={`rounded-lg border p-3 text-xs ${
+                        bioMsg.type === 'ok'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                          : 'border-amber-200 bg-amber-50 text-amber-950'
+                      }`}
+                    >
+                      {bioMsg.text}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isUpdatingBio || (bioSupported === false && !hasWebAuthnLinked)}
+                    onClick={() => void handleToggleDigital()}
+                    className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                    <span>
+                      {isUpdatingBio
+                        ? 'Processando...'
+                        : hasWebAuthnLinked
+                          ? 'Desativar Digital'
+                          : 'Vincular Digital deste dispositivo'}
+                    </span>
+                  </button>
+                </section>
+              </>
+            )}
 
             <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
               <div>
@@ -1497,7 +1787,11 @@ export function SettingsView({
                     className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                   >
                     <UserPlus className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                    <span>Cadastrar IA única (CPF Gov. Federal, senha e padrão)</span>
+                    <span>
+                      {isSiteSurface
+                        ? 'Cadastrar IA única (CPF Gov. Federal e senha)'
+                        : 'Cadastrar IA única (CPF Gov. Federal, senha e padrão)'}
+                    </span>
                   </button>
                 </div>
               </section>

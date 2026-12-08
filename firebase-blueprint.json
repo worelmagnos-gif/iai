@@ -404,6 +404,419 @@
         }
       },
       "required": ["cpfHash", "ownerUid", "cpfOrigin", "createdAt"]
+    },
+    "SectorNetwork": {
+      "title": "SectorNetwork",
+      "description": "Shared B2B sector network grouped by ramo and setor for map-integrated contact-only collaboration (zero marketing).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "ramo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "setor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "policyMode": {
+          "type": "string",
+          "enum": ["apenas_contato"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["rede_setorial"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativa", "arquivada"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "name",
+        "ramo",
+        "setor",
+        "description",
+        "policyMode",
+        "visibility",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SectorRecord": {
+      "title": "SectorRecord",
+      "description": "Factual operational demand, capacity, or direct contact entry shared inside a sector network (strictly contact-only, zero marketing).",
+      "type": "object",
+      "properties": {
+        "networkId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "entityName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "ramo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "setor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "recordType": {
+          "type": "string",
+          "enum": ["demanda", "capacidade", "contato_direto"]
+        },
+        "itemOrActivity": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 600
+        },
+        "isUrgent": {
+          "type": "boolean"
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contactChannel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "websiteOrMap": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https://.*"
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "policyMode": {
+          "type": "string",
+          "enum": ["apenas_contato"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["rede_setorial"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "encerrado"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "networkId",
+        "authorId",
+        "authorName",
+        "entityName",
+        "ramo",
+        "setor",
+        "recordType",
+        "itemOrActivity",
+        "policyMode",
+        "visibility",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UrgentItem": {
+      "title": "UrgentItem",
+      "description": "User-saved urgent service or product item tracked in the open urgency points list and GPS map.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["servico", "produto"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["critica", "hoje", "48h"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["em_aberto", "em_atendimento", "resolvido"]
+        },
+        "ramo": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "setor": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "contactInfo": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "sourceContext": {
+          "type": "string",
+          "enum": ["manual", "mapa_gps", "rede_setorial", "empresas", "chat", "rede_regional", "orgaos_cultura", "emergencia_tje"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "kind", "title", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "TjeAuthorization": {
+      "title": "TjeAuthorization",
+      "description": "User-registered Tribunal de Justiça Estadual (TJE) authorization record enabling chatbot emergency protocol mode.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tribunalCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "processOrActNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "issuingAuthority": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["saude", "seguranca", "saude_e_seguranca"]
+        },
+        "validFrom": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "validUntil": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["autorizado", "revogado"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "tribunalCode",
+        "processOrActNumber",
+        "issuingAuthority",
+        "scope",
+        "validFrom",
+        "validUntil",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmergencyProtocolRecord": {
+      "title": "EmergencyProtocolRecord",
+      "description": "Structured SBAR health and security occurrence protocol articulated via IAI Magnos.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domain": {
+          "type": "string",
+          "enum": ["saude", "seguranca", "integrada"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["vermelho", "laranja", "amarelo", "verde"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "situation": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 600
+        },
+        "background": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "assessment": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "recommendation": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 600
+        },
+        "networkTarget": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "tjeAuthId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tjeActSummary": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aberto", "encaminhado", "encerrado"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "domain",
+        "severity",
+        "title",
+        "situation",
+        "recommendation",
+        "networkTarget",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -423,6 +836,18 @@
       "schema": { "$ref": "#/entities/ContactEntry" },
       "description": "User-owned Contacts Hub entries for Maiores and Menores buscas."
     },
+    "/users/{userId}/urgent_items/{itemId}": {
+      "schema": { "$ref": "#/entities/UrgentItem" },
+      "description": "User-owned urgent service or product points saved from anywhere in the app."
+    },
+    "/users/{userId}/tje_authorizations/{authId}": {
+      "schema": { "$ref": "#/entities/TjeAuthorization" },
+      "description": "User-owned TJE emergency authorization acts/processes enabling emergency chatbot mode."
+    },
+    "/users/{userId}/emergency_protocols/{protocolId}": {
+      "schema": { "$ref": "#/entities/EmergencyProtocolRecord" },
+      "description": "User-owned structured SBAR health and security protocols generated during articulated sessions."
+    },
     "/users/{userId}/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/ConversationRecord" },
       "description": "User-owned chat conversations."
@@ -438,6 +863,14 @@
     "/network_posts/{postId}/replies/{replyId}": {
       "schema": { "$ref": "#/entities/NetworkReply" },
       "description": "Public replies and connection requests on a regional network broadcast."
+    },
+    "/sector_networks/{networkId}": {
+      "schema": { "$ref": "#/entities/SectorNetwork" },
+      "description": "Shared business sector networks grouped by ramo and setor (zero marketing, contact-only)."
+    },
+    "/sector_records/{recordId}": {
+      "schema": { "$ref": "#/entities/SectorRecord" },
+      "description": "Factual business data database entries (demands, capacities, direct contacts) exposed on the sector map."
     }
   }
 }

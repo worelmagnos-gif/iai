@@ -20,6 +20,8 @@ import {
   Car,
   CarTaxiFront,
   Check,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Copy,
   Crosshair,
@@ -35,6 +37,8 @@ import {
   MessageSquare,
   Navigation,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   Pill,
   Radar,
@@ -45,14 +49,24 @@ import {
   Satellite,
   Search,
   ShieldAlert,
+  Siren,
   Star,
   Store,
   TrainFront,
+  Users,
   Utensils,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ContactHubEntry, NetworkPost, UserCoordinates } from '../types';
+import type {
+  ContactHubEntry,
+  NetworkPost,
+  SectorNetwork,
+  SectorRecord,
+  UrgencyModalPrefill,
+  UrgentItem,
+  UserCoordinates,
+} from '../types';
 
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 const ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
@@ -106,10 +120,27 @@ interface RegionalGpsMapViewProps {
   locationError: string | null;
   liveTrackingEnabled?: boolean;
   detectedRegionLabel?: string | null;
+  activeSurface?: 'site' | 'mobile';
+  onOpenContactsHub?: () => void;
   onLocateMyRegion?: () => void;
   onToggleLiveTracking?: () => void;
   networkPosts?: NetworkPost[];
   focusedNetworkPost?: NetworkPost | null;
+  sectorNetworks?: SectorNetwork[];
+  sectorRecords?: SectorRecord[];
+  requestedSectorFilter?: {
+    networkId?: string;
+    ramo?: string;
+    setor?: string;
+    focusRecord?: SectorRecord;
+  } | null;
+  onClearRequestedSectorFilter?: () => void;
+  urgentItems?: UrgentItem[];
+  focusedUrgentItem?: UrgentItem | null;
+  onClearFocusedUrgentItem?: () => void;
+  onOpenUrgencyModal?: (prefill?: UrgencyModalPrefill) => void;
+  onOpenBusinessSectorTab?: () => void;
+  onOpenUrgencyTab?: () => void;
   requestedCategory?: string | null;
   requestedSearchQuery?: string | null;
   onClearRequestedCategory?: () => void;
@@ -636,10 +667,22 @@ function RegionalGpsInner({
   locationError,
   liveTrackingEnabled,
   detectedRegionLabel,
+  activeSurface = 'site',
+  onOpenContactsHub,
   onLocateMyRegion,
   onToggleLiveTracking,
   networkPosts = [],
   focusedNetworkPost,
+  sectorNetworks = [],
+  sectorRecords = [],
+  requestedSectorFilter,
+  onClearRequestedSectorFilter,
+  urgentItems = [],
+  focusedUrgentItem,
+  onClearFocusedUrgentItem,
+  onOpenUrgencyModal,
+  onOpenBusinessSectorTab,
+  onOpenUrgencyTab,
   requestedCategory,
   requestedSearchQuery,
   onClearRequestedCategory,
@@ -651,6 +694,11 @@ function RegionalGpsInner({
   onAddContact,
   onAskInChat,
 }: RegionalGpsMapViewProps) {
+  const isMobileSurface = activeSurface === 'mobile';
+  const [sitePanelCollapsed, setSitePanelCollapsed] = useState(false);
+  const [mobileViewMode, setMobileViewMode] = useState<'split' | 'map' | 'controls'>('split');
+  const [mobileFiltersExpanded, setMobileFiltersExpanded] = useState(false);
+
   const apiStatus = useApiLoadingStatus();
   const map = useMap();
   const placesLib = useMapsLibrary('places');
@@ -693,6 +741,16 @@ function RegionalGpsInner({
   const [selectedNetworkPost, setSelectedNetworkPost] = useState<
     (NetworkPost & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
   >(null);
+  const [selectedSectorRecord, setSelectedSectorRecord] = useState<
+    (SectorRecord & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
+  >(null);
+  const [selectedUrgentPin, setSelectedUrgentPin] = useState<
+    (UrgentItem & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
+  >(null);
+  const [showSectorLayer, setShowSectorLayer] = useState(true);
+  const [sectorRamoFilter, setSectorRamoFilter] = useState<string>('todos');
+  const [sectorNetworkIdFilter, setSectorNetworkIdFilter] = useState<string>('all');
+  const [showUrgencyLayer, setShowUrgencyLayer] = useState(true);
   const [showCurrentLocationInfo, setShowCurrentLocationInfo] = useState(false);
   const [markerElements, setMarkerElements] = useState<
     Record<string, google.maps.marker.AdvancedMarkerElement>
@@ -773,6 +831,8 @@ function RegionalGpsInner({
       };
       const distanceKm = haversineDistanceKm(anchor, location);
       setSelectedPlace(null);
+      setSelectedSectorRecord(null);
+      setSelectedUrgentPin(null);
       setSelectedNetworkPost({ ...focusedNetworkPost, location, distanceKm });
       if (map) {
         map.panTo(location);
@@ -781,6 +841,103 @@ function RegionalGpsInner({
       onClearFocusedNetworkPost?.();
     }
   }, [focusedNetworkPost, anchor, map, onClearFocusedNetworkPost]);
+
+  const mapSectorRecords = useMemo(() => {
+    if (!showSectorLayer) return [];
+    return sectorRecords
+      .filter((rec) => {
+        if (rec.status !== 'ativo') return false;
+        if (typeof rec.latitude !== 'number' || typeof rec.longitude !== 'number') return false;
+        if (sectorNetworkIdFilter !== 'all' && rec.networkId !== sectorNetworkIdFilter) {
+          return false;
+        }
+        if (sectorRamoFilter !== 'todos' && rec.ramo !== sectorRamoFilter) {
+          return false;
+        }
+        return true;
+      })
+      .map((rec) => {
+        const location = { lat: rec.latitude!, lng: rec.longitude! };
+        const distanceKm = haversineDistanceKm(anchor, location);
+        return { ...rec, location, distanceKm };
+      });
+  }, [sectorRecords, showSectorLayer, sectorNetworkIdFilter, sectorRamoFilter, anchor]);
+
+  const mapOpenUrgentItems = useMemo(() => {
+    if (!showUrgencyLayer) return [];
+    return urgentItems
+      .filter(
+        (item) =>
+          item.status === 'em_aberto' &&
+          typeof item.latitude === 'number' &&
+          typeof item.longitude === 'number'
+      )
+      .map((item) => {
+        const location = { lat: item.latitude!, lng: item.longitude! };
+        const distanceKm = haversineDistanceKm(anchor, location);
+        return { ...item, location, distanceKm };
+      });
+  }, [urgentItems, showUrgencyLayer, anchor]);
+
+  useEffect(() => {
+    if (!requestedSectorFilter) return;
+    setShowSectorLayer(true);
+    setSectorNetworkIdFilter(requestedSectorFilter.networkId || 'all');
+    setSectorRamoFilter(requestedSectorFilter.ramo || 'todos');
+    const targetRec = requestedSectorFilter.focusRecord;
+    if (
+      targetRec &&
+      typeof targetRec.latitude === 'number' &&
+      typeof targetRec.longitude === 'number'
+    ) {
+      const location = { lat: targetRec.latitude, lng: targetRec.longitude };
+      const distanceKm = haversineDistanceKm(anchor, location);
+      setSelectedPlace(null);
+      setSelectedNetworkPost(null);
+      setSelectedUrgentPin(null);
+      setSelectedSectorRecord({ ...targetRec, location, distanceKm });
+      map?.panTo(location);
+      map?.setZoom(14);
+    } else {
+      const firstMatch = sectorRecords.find(
+        (r) =>
+          r.status === 'ativo' &&
+          typeof r.latitude === 'number' &&
+          typeof r.longitude === 'number' &&
+          (!requestedSectorFilter.networkId || r.networkId === requestedSectorFilter.networkId) &&
+          (!requestedSectorFilter.ramo || r.ramo === requestedSectorFilter.ramo)
+      );
+      if (firstMatch && firstMatch.latitude != null && firstMatch.longitude != null) {
+        const location = { lat: firstMatch.latitude, lng: firstMatch.longitude };
+        const distanceKm = haversineDistanceKm(anchor, location);
+        setSelectedSectorRecord({ ...firstMatch, location, distanceKm });
+        map?.panTo(location);
+      }
+    }
+    onClearRequestedSectorFilter?.();
+  }, [requestedSectorFilter, sectorRecords, anchor, map, onClearRequestedSectorFilter]);
+
+  useEffect(() => {
+    if (!focusedUrgentItem) return;
+    setShowUrgencyLayer(true);
+    if (
+      typeof focusedUrgentItem.latitude === 'number' &&
+      typeof focusedUrgentItem.longitude === 'number'
+    ) {
+      const location = {
+        lat: focusedUrgentItem.latitude,
+        lng: focusedUrgentItem.longitude,
+      };
+      const distanceKm = haversineDistanceKm(anchor, location);
+      setSelectedPlace(null);
+      setSelectedNetworkPost(null);
+      setSelectedSectorRecord(null);
+      setSelectedUrgentPin({ ...focusedUrgentItem, location, distanceKm });
+      map?.panTo(location);
+      map?.setZoom(14);
+    }
+    onClearFocusedUrgentItem?.();
+  }, [focusedUrgentItem, anchor, map, onClearFocusedUrgentItem]);
 
   // Sync userLocation when obtained or updated by shared live tracking
   useEffect(() => {
@@ -1361,16 +1518,192 @@ function RegionalGpsInner({
     );
   }
 
+  const showAside = isMobileSurface ? mobileViewMode !== 'map' : !sitePanelCollapsed;
+  const showMapSection = isMobileSurface ? mobileViewMode !== 'controls' : true;
+
   return (
-    <div className="flex h-full flex-col lg:flex-row overflow-hidden bg-slate-50">
+    <div
+      className={`flex h-full min-h-0 overflow-hidden bg-slate-50 ${
+        isMobileSurface ? 'flex-col' : 'flex-col lg:flex-row'
+      }`}
+    >
+      {isMobileSurface && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+          <div
+            role="tablist"
+            aria-label="Modo de exibição do mapa mobile"
+            className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-medium"
+          >
+            {(
+              [
+                { id: 'split', label: 'Dividido' },
+                { id: 'map', label: 'Só Mapa' },
+                { id: 'controls', label: 'Controles & Lista' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={mobileViewMode === opt.id}
+                onClick={() => setMobileViewMode(opt.id)}
+                className={`min-h-[32px] rounded-md px-2.5 transition-colors whitespace-nowrap ${
+                  mobileViewMode === opt.id
+                    ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (currentGpsLatLng) {
+                  setAnchor(currentGpsLatLng);
+                  setHasAnchoredToGps(true);
+                  map?.panTo(currentGpsLatLng);
+                }
+                if (onLocateMyRegion) {
+                  onLocateMyRegion();
+                } else {
+                  onRequestLocation();
+                }
+              }}
+              disabled={isLocating}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white disabled:opacity-50"
+              title="Centralizar na localização atual"
+            >
+              <Crosshair className="h-3 w-3" aria-hidden="true" />
+              <span>GPS</span>
+            </button>
+            {onOpenContactsHub && (
+              <button
+                type="button"
+                onClick={onOpenContactsHub}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700"
+                title="Abrir Hub de Contatos"
+              >
+                <Users className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                <span>Hub</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Painel lateral de controles GPS 20 km + Atributos Google Maps + Resultados */}
-      <aside className="w-full lg:w-[410px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white flex flex-col max-h-[48vh] lg:max-h-full overflow-y-auto">
+      {showAside && (
+        <aside
+          className={
+            isMobileSurface
+              ? mobileViewMode === 'controls'
+                ? 'w-full flex-1 min-h-0 bg-white flex flex-col overflow-y-auto'
+                : 'w-full h-[46%] min-h-[200px] shrink-0 border-b border-slate-200 bg-white flex flex-col overflow-y-auto'
+              : 'w-full lg:w-[390px] xl:w-[410px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white flex flex-col max-h-[45vh] lg:max-h-full overflow-y-auto'
+          }
+        >
+        {isMobileSurface && mobileViewMode === 'split' && (
+          <div className="p-3 border-b border-slate-200 space-y-2.5 bg-white">
+            <form onSubmit={handleCustomTextSearch} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={customQuery}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setCustomQuery(nextVal);
+                    if (!nextVal.trim()) {
+                      setSearchMode('category');
+                    }
+                  }}
+                  placeholder={`Buscar no mapa (${radiusKm} km)...`}
+                  aria-label="Pesquisar no mapa em tempo real"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-8 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+                {customQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomQuery('');
+                      setSearchMode('category');
+                    }}
+                    aria-label="Limpar busca"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={!customQuery.trim() || isSearchingPlaces}
+                className="min-h-[42px] rounded-xl bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-slate-300 shrink-0"
+              >
+                Buscar
+              </button>
+            </form>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {NEARBY_CATEGORIES.map((cat) => {
+                const IconComp = cat.icon;
+                const isSelected = searchMode === 'category' && activeCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() =>
+                      void runNearbyCategorySearch(cat.id, anchor, radiusKm, onlyOpenNow, true)
+                    }
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50 text-blue-800 font-semibold'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <IconComp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{cat.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setMobileFiltersExpanded((prev) => !prev)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-semibold text-slate-700"
+              >
+                <Layers className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>Camadas, Raio ({radiusKm} km) e Rede</span>
+                {mobileFiltersExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <span className="text-slate-500 tabular-nums shrink-0">
+                {isSearchingPlaces ? 'Buscando...' : `${places.length} locais`}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {(!isMobileSurface || mobileViewMode === 'controls' || mobileFiltersExpanded) && (
+        <>
         <div className="p-4 border-b border-slate-200 space-y-3">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h1 className="text-base font-bold tracking-tight text-slate-900 flex items-center gap-2">
                 <Radar className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
-                <span>GPS Regional ({radiusKm} km)</span>
+                <span>Mapa GPS Regional ({radiusKm} km)</span>
               </h1>
               {(detectedRegionLabel || referenceRegion.trim()) && (
                 <p className="mt-0.5 text-xs font-medium text-blue-800 truncate max-w-[240px]">
@@ -1384,15 +1717,28 @@ function RegionalGpsInner({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => fitRadiusToViewport(anchor, radiusKm)}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 shrink-0"
-              title="Enquadrar círculo regional no mapa"
-            >
-              <Compass className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-              <span>Enquadrar {radiusKm} km</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => fitRadiusToViewport(anchor, radiusKm)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 shrink-0"
+                title="Enquadrar círculo regional no mapa"
+              >
+                <Compass className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>Enquadrar {radiusKm} km</span>
+              </button>
+              {!isMobileSurface && (
+                <button
+                  type="button"
+                  onClick={() => setSitePanelCollapsed(true)}
+                  className="hidden lg:inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  title="Recolher painel para ampliar o mapa"
+                  aria-label="Recolher painel do mapa"
+                >
+                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Controles de GPS em tempo real e raio de 20 km */}
@@ -1482,6 +1828,114 @@ function RegionalGpsInner({
             </button>
           )}
 
+          {onOpenContactsHub && !isMobileSurface && (
+            <button
+              type="button"
+              onClick={onOpenContactsHub}
+              className="flex w-full min-h-[36px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>Hub de Contatos Salvos</span>
+              </span>
+              <span className="text-[11px] text-blue-700 underline">Abrir</span>
+            </button>
+          )}
+
+          {/* Camadas do Mapa: Rede Setorial (Apenas Contato) e Pontos de Urgência em Aberto */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-800">
+                Rede Setorial & Pontos de Urgência
+              </span>
+              {onOpenUrgencyModal && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenUrgencyModal({
+                      sourceContext: 'mapa_gps',
+                      regionLabel: detectedRegionLabel || referenceRegion || undefined,
+                      latitude: (currentGpsLatLng ?? anchor).lat,
+                      longitude: (currentGpsLatLng ?? anchor).lng,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                >
+                  <Siren className="h-3 w-3" aria-hidden="true" />
+                  <span>+ Urgência</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setShowSectorLayer((prev) => !prev)}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded border px-2 font-medium ${
+                  showSectorLayer
+                    ? 'border-teal-600 bg-teal-50 text-teal-900'
+                    : 'border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                <Building2 className="h-3 w-3" aria-hidden="true" />
+                <span>Rede Setorial ({mapSectorRecords.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowUrgencyLayer((prev) => !prev)}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded border px-2 font-medium ${
+                  showUrgencyLayer
+                    ? 'border-red-600 bg-red-50 text-red-800'
+                    : 'border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                <Siren className="h-3 w-3" aria-hidden="true" />
+                <span>Urgência em aberto ({mapOpenUrgentItems.length})</span>
+              </button>
+
+              {onOpenUrgencyTab && (
+                <button
+                  type="button"
+                  onClick={onOpenUrgencyTab}
+                  className="inline-flex min-h-[30px] items-center rounded border border-slate-200 bg-white px-2 font-medium text-red-700 hover:bg-red-50"
+                >
+                  Abrir Aba Urgência
+                </button>
+              )}
+            </div>
+
+            {showSectorLayer && (sectorNetworks.length > 0 || sectorRecords.length > 0) && (
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={sectorRamoFilter}
+                  onChange={(e) => {
+                    setSectorRamoFilter(e.target.value);
+                    setSectorNetworkIdFilter('all');
+                  }}
+                  aria-label="Filtrar rede setorial no mapa por ramo"
+                  className="flex-1 min-h-[30px] rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-800"
+                >
+                  <option value="todos">Todos os ramos no mapa</option>
+                  {Array.from(new Set(sectorRecords.map((r) => r.ramo))).map((ramo) => (
+                    <option key={ramo} value={ramo}>
+                      {ramo}
+                    </option>
+                  ))}
+                </select>
+                {onOpenBusinessSectorTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenBusinessSectorTab}
+                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 shrink-0"
+                  >
+                    Empresas
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           {locationError && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
               {locationError} Você pode buscar qualquer cidade ou clicar no mapa para centralizar
@@ -1561,7 +2015,7 @@ function RegionalGpsInner({
                   }}
                   placeholder={`Pesquisa Google Maps em ${radiusKm} km...`}
                   aria-label="Pesquisar no Google Maps em tempo real"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
                 />
                 {customQuery && (
                   <button
@@ -1822,6 +2276,8 @@ function RegionalGpsInner({
             </div>
           )}
         </div>
+        </>
+        )}
 
         {/* Resumo de Rota Ativa (Routes API) */}
         {(routeSummary || routeError || isRouting) && (
@@ -1976,6 +2432,9 @@ function RegionalGpsInner({
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
                     setSelectedPlace(place);
+                    if (isMobileSurface && mobileViewMode === 'controls') {
+                      setMobileViewMode('split');
+                    }
                     map?.panTo(place.location);
                     if ((map?.getZoom() ?? 11) < 13) {
                       map?.setZoom(14);
@@ -2062,6 +2521,9 @@ function RegionalGpsInner({
                     type="button"
                     onClick={() => {
                       setSelectedPlace(place);
+                      if (isMobileSurface && mobileViewMode === 'controls') {
+                        setMobileViewMode('split');
+                      }
                       void handleComputeRoute(place);
                     }}
                     className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-blue-700 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800"
@@ -2101,6 +2563,29 @@ function RegionalGpsInner({
                     )}
                   </button>
 
+                  {onOpenUrgencyModal && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenUrgencyModal({
+                          kind: 'servico',
+                          title: place.name,
+                          priority: 'critica',
+                          details: `${place.address}${place.todayHours ? ` · ${place.todayHours}` : ''}`,
+                          contactInfo: place.phone,
+                          regionLabel: referenceRegion || undefined,
+                          latitude: place.location.lat,
+                          longitude: place.location.lng,
+                          sourceContext: 'mapa_gps',
+                        })
+                      }
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                    >
+                      <Siren className="h-3 w-3" aria-hidden="true" />
+                      <span>Urgência</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2123,10 +2608,29 @@ function RegionalGpsInner({
           })}
         </div>
       </aside>
+      )}
 
       {/* Área do Mapa Interativo + Street View */}
-      <section className="flex-1 flex flex-col min-w-0 min-h-[380px] overflow-hidden">
-        <div className="relative flex-1 min-h-[360px] w-full">
+      <section
+        className={
+          showMapSection
+            ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden'
+            : 'hidden'
+        }
+      >
+        {!isMobileSurface && sitePanelCollapsed && (
+          <div className="absolute left-3 top-3 z-20 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSitePanelCollapsed(false)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-sm backdrop-blur-xs hover:bg-white"
+            >
+              <PanelLeftOpen className="h-4 w-4 text-blue-700" aria-hidden="true" />
+              <span>Mostrar Painel do Mapa</span>
+            </button>
+          </div>
+        )}
+        <div className="relative flex-1 min-h-0 w-full">
           <GoogleMap
             mapId="DEMO_MAP_ID"
             defaultCenter={anchor}
@@ -2289,6 +2793,8 @@ function RegionalGpsInner({
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
                     setSelectedPlace(null);
+                    setSelectedSectorRecord(null);
+                    setSelectedUrgentPin(null);
                     setSelectedNetworkPost(post);
                   }}
                 >
@@ -2298,6 +2804,64 @@ function RegionalGpsInner({
                     glyphColor="#ffffff"
                     scale={isSelected ? 1.22 : 1.0}
                     glyphText={isGroup ? 'GE' : 'PP'}
+                  />
+                </AdvancedMarker>
+              );
+            })}
+
+            {/* Marcadores da Rede Setorial do Mapa (Apenas Contato — Zero Marketing) */}
+            {mapSectorRecords.map((rec) => {
+              const markerKey = `sec-${rec.id}`;
+              const isSelected = selectedSectorRecord?.id === rec.id;
+              return (
+                <AdvancedMarker
+                  key={markerKey}
+                  ref={registerMarkerRef(markerKey)}
+                  position={rec.location}
+                  title={`${rec.entityName} (${rec.ramo} · ${rec.setor})`}
+                  onClick={() => {
+                    setShowCurrentLocationInfo(false);
+                    setSelectedPlace(null);
+                    setSelectedNetworkPost(null);
+                    setSelectedUrgentPin(null);
+                    setSelectedSectorRecord(rec);
+                  }}
+                >
+                  <Pin
+                    background={rec.isUrgent ? '#b91c1c' : '#0f766e'}
+                    borderColor="#ffffff"
+                    glyphColor="#ffffff"
+                    scale={isSelected ? 1.22 : 1.02}
+                    glyphText="RS"
+                  />
+                </AdvancedMarker>
+              );
+            })}
+
+            {/* Marcadores dos Pontos de Urgência em Aberto */}
+            {mapOpenUrgentItems.map((item) => {
+              const markerKey = `urg-${item.id}`;
+              const isSelected = selectedUrgentPin?.id === item.id;
+              return (
+                <AdvancedMarker
+                  key={markerKey}
+                  ref={registerMarkerRef(markerKey)}
+                  position={item.location}
+                  title={`URGÊNCIA (${item.kind}): ${item.title}`}
+                  onClick={() => {
+                    setShowCurrentLocationInfo(false);
+                    setSelectedPlace(null);
+                    setSelectedNetworkPost(null);
+                    setSelectedSectorRecord(null);
+                    setSelectedUrgentPin(item);
+                  }}
+                >
+                  <Pin
+                    background={item.priority === 'critica' ? '#dc2626' : '#d97706'}
+                    borderColor="#ffffff"
+                    glyphColor="#ffffff"
+                    scale={isSelected ? 1.25 : 1.08}
+                    glyphText="URG"
                   />
                 </AdvancedMarker>
               );
@@ -2441,6 +3005,150 @@ function RegionalGpsInner({
                 </div>
               </InfoWindow>
             )}
+
+            {selectedSectorRecord && markerElements[`sec-${selectedSectorRecord.id}`] && (
+              <InfoWindow
+                anchor={markerElements[`sec-${selectedSectorRecord.id}`]}
+                onCloseClick={() => setSelectedSectorRecord(null)}
+                maxWidth={300}
+              >
+                <div className="space-y-2 p-0.5 text-slate-900">
+                  <div className="text-[11px] font-semibold text-teal-800">
+                    Rede Setorial · Apenas Contato ({selectedSectorRecord.ramo})
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      {selectedSectorRecord.entityName}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      Setor: {selectedSectorRecord.setor}
+                    </div>
+                    <p className="text-[11px] text-slate-700 mt-1 line-clamp-3">
+                      {selectedSectorRecord.itemOrActivity}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-700 tabular-nums">
+                    <span className="font-semibold text-blue-700">
+                      {selectedSectorRecord.distanceKm.toFixed(1)} km do GPS
+                    </span>
+                    {selectedSectorRecord.contactPhone && (
+                      <a
+                        href={`tel:${selectedSectorRecord.contactPhone.replace(/[^\d+]/g, '')}`}
+                        className="font-semibold text-emerald-700 underline"
+                      >
+                        {selectedSectorRecord.contactPhone}
+                      </a>
+                    )}
+                    {selectedSectorRecord.contactChannel && (
+                      <span>{selectedSectorRecord.contactChannel}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleComputeRoute({
+                          name: selectedSectorRecord.entityName,
+                          location: selectedSectorRecord.location,
+                        })
+                      }
+                      className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                    >
+                      Traçar Rota
+                    </button>
+                    {onOpenUrgencyModal && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenUrgencyModal({
+                            kind: selectedSectorRecord.recordType === 'capacidade' ? 'produto' : 'servico',
+                            title: `${selectedSectorRecord.entityName}: ${selectedSectorRecord.itemOrActivity.slice(0, 80)}`,
+                            priority: selectedSectorRecord.isUrgent ? 'critica' : 'hoje',
+                            ramo: selectedSectorRecord.ramo,
+                            setor: selectedSectorRecord.setor,
+                            details: selectedSectorRecord.itemOrActivity,
+                            contactInfo:
+                              selectedSectorRecord.contactPhone ||
+                              selectedSectorRecord.contactChannel,
+                            regionLabel: selectedSectorRecord.regionLabel,
+                            latitude: selectedSectorRecord.location.lat,
+                            longitude: selectedSectorRecord.location.lng,
+                            sourceContext: 'rede_setorial',
+                          })
+                        }
+                        className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        + Urgência
+                      </button>
+                    )}
+                    {onOpenBusinessSectorTab && (
+                      <button
+                        type="button"
+                        onClick={onOpenBusinessSectorTab}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        Empresas
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </InfoWindow>
+            )}
+
+            {selectedUrgentPin && markerElements[`urg-${selectedUrgentPin.id}`] && (
+              <InfoWindow
+                anchor={markerElements[`urg-${selectedUrgentPin.id}`]}
+                onCloseClick={() => setSelectedUrgentPin(null)}
+                maxWidth={290}
+              >
+                <div className="space-y-2 p-0.5 text-slate-900">
+                  <div className="text-[11px] font-bold text-red-700">
+                    Ponto de Urgência em Aberto ({selectedUrgentPin.kind === 'servico' ? 'Serviço' : 'Produto'})
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      {selectedUrgentPin.title}
+                    </div>
+                    {selectedUrgentPin.details && (
+                      <p className="text-[11px] text-slate-700 mt-1 line-clamp-3">
+                        {selectedUrgentPin.details}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-700 tabular-nums">
+                    <span className="font-semibold text-blue-700">
+                      {selectedUrgentPin.distanceKm.toFixed(1)} km do GPS
+                    </span>
+                    {selectedUrgentPin.contactInfo && (
+                      <span className="font-medium">{selectedUrgentPin.contactInfo}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleComputeRoute({
+                          name: selectedUrgentPin.title,
+                          location: selectedUrgentPin.location,
+                        })
+                      }
+                      className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                    >
+                      Traçar Rota
+                    </button>
+                    {onOpenUrgencyTab && (
+                      <button
+                        type="button"
+                        onClick={onOpenUrgencyTab}
+                        className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        Ver na Aba Urgência
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </InfoWindow>
+            )}
             {showCurrentLocationInfo &&
               markerElements[
                 isCurrentGpsSeparateFromAnchor && currentGpsLatLng ? 'current-gps' : 'gps-anchor'
@@ -2498,9 +3206,42 @@ function RegionalGpsInner({
           </GoogleMap>
         </div>
 
+        {/* Cartão de ação rápida no polegar no modo Só Mapa (Versão Mobile) */}
+        {isMobileSurface && mobileViewMode === 'map' && selectedPlace && !streetViewTarget && (
+          <div className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-slate-900">
+                {selectedPlace.name}
+              </div>
+              <div className="truncate text-[11px] text-slate-500 tabular-nums">
+                {selectedPlace.distanceKm.toFixed(1)} km · {selectedPlace.address}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectedPlace.phone && (
+                <a
+                  href={`tel:${selectedPlace.phone.replace(/[^\d+]/g, '')}`}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800"
+                >
+                  <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Ligar</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleComputeRoute(selectedPlace)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white"
+              >
+                <RouteIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Rota</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Painel Street View 360° acoplado quando ativado */}
         {streetViewTarget && (
-          <div className="border-t border-slate-200 bg-white p-3">
+          <div className="shrink-0 max-h-[45%] overflow-y-auto border-t border-slate-200 bg-white p-3">
             <StreetViewViewer
               target={streetViewTarget}
               onClose={() => setStreetViewTarget(null)}

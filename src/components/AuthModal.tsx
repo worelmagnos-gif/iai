@@ -55,6 +55,7 @@ export type AuthModalMode = 'register' | 'login' | 'recover' | 'complete-google'
 interface AuthModalProps {
   isOpen: boolean;
   initialMode?: AuthModalMode;
+  activeSurface?: 'site' | 'mobile';
   pendingGoogleUser?: FirebaseUser | null;
   currentAuthUser?: FirebaseUser | null;
   currentProfile?: UserProfile | null;
@@ -70,6 +71,7 @@ interface AuthModalProps {
 export function AuthModal({
   isOpen,
   initialMode = 'register',
+  activeSurface = 'site',
   pendingGoogleUser = null,
   currentAuthUser = null,
   currentProfile = null,
@@ -77,6 +79,7 @@ export function AuthModal({
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
+  const isSiteSurface = activeSurface === 'site';
   const [mode, setMode] = useState<AuthModalMode>(
     pendingGoogleUser ? 'complete-google' : initialMode
   );
@@ -149,7 +152,7 @@ export function AuthModal({
     return verifier;
   };
 
-  const handleRegisterStepOne = (e: FormEvent) => {
+  const handleRegisterStepOne = async (e: FormEvent) => {
     e.preventDefault();
     resetFeedback();
 
@@ -180,6 +183,33 @@ export function AuthModal({
     }
     if (recoveryPhoneInput.trim() && !isValidE164Phone(toE164Phone(recoveryPhoneInput))) {
       setAuthError({ message: 'Telefone de recuperação inválido. Informe DDD + número.' });
+      return;
+    }
+
+    if (isSiteSurface) {
+      setIsSubmitting(true);
+      try {
+        const result = await registerWithCpfAndPassword({
+          aiName: effectiveAiName,
+          fullName,
+          cpf: cpfDigits,
+          password,
+          accountType,
+          region,
+          connectedEmail: connectedEmail.trim() || undefined,
+          recoveryPhone: recoveryPhoneInput.trim() || undefined,
+          digitalMethod: 'password_only',
+        });
+
+        onAuthenticated(result.profile, result.privateDetails, {
+          unlockImmediately: true,
+        });
+        onClose();
+      } catch (err) {
+        setAuthError(mapAuthError(err));
+      } finally {
+        setIsSubmitting(false);
+      }
       return;
     }
 
@@ -278,7 +308,7 @@ export function AuthModal({
       setAuthError({ message: 'Telefone de recuperação inválido. Informe DDD + número.' });
       return;
     }
-    if (patternNodes.length < 4) {
+    if (!isSiteSurface && patternNodes.length < 4) {
       setPatternStatus('error');
       setAuthError({ message: 'Desenhe o padrão exclusivo desta IA (mínimo 4 pontos).' });
       return;
@@ -303,8 +333,8 @@ export function AuthModal({
         recoveryPhone: recoveryPhoneInput.trim() || undefined,
         connectedGithub: resolvedGithub || undefined,
         githubVerifiedLinked: Boolean(ghProvider),
-        patternNodes,
-        digitalMethod: 'pattern_only',
+        patternNodes: isSiteSurface ? undefined : patternNodes,
+        digitalMethod: isSiteSurface ? 'password_only' : 'pattern_only',
       });
       onAuthenticated(profile, privateDetails, { unlockImmediately: true });
       onClose();
@@ -579,11 +609,13 @@ export function AuthModal({
     resetFeedback();
 
     const wantsPasswordChange = newPasswordInput.length > 0;
-    const wantsPatternChange = newPatternNodes.length > 0;
+    const wantsPatternChange = !isSiteSurface && newPatternNodes.length > 0;
 
     if (!wantsPasswordChange && !wantsPatternChange) {
       setAuthError({
-        message: 'Informe uma nova senha ou desenhe um novo padrão para atualizar.',
+        message: isSiteSurface
+          ? 'Informe a nova senha da IA (mínimo 6 caracteres) para atualizar.'
+          : 'Informe uma nova senha ou desenhe um novo padrão para atualizar.',
       });
       return;
     }
@@ -808,7 +840,7 @@ export function AuthModal({
           )}
 
           {mode === 'register' && registerStep === 'details' && (
-            <form onSubmit={handleRegisterStepOne} className="space-y-3.5">
+            <form onSubmit={(e) => void handleRegisterStepOne(e)} className="space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="auth-ainame" className="block text-xs font-medium text-slate-700">
@@ -1019,14 +1051,21 @@ export function AuthModal({
 
               <button
                 type="submit"
-                className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+                disabled={isSubmitting}
+                className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                <span>Avançar para desenhar o padrão da IA</span>
+                <span>
+                  {isSiteSurface
+                    ? isSubmitting
+                      ? 'Criando IA...'
+                      : 'Finalizar criação da IA (CPF e Senha)'
+                    : 'Avançar para desenhar o padrão da IA'}
+                </span>
               </button>
             </form>
           )}
 
-          {mode === 'register' && registerStep === 'pattern' && (
+          {!isSiteSurface && mode === 'register' && registerStep === 'pattern' && (
             <div className="space-y-4">
               <div className="text-center">
                 <h3 className="text-sm font-semibold text-slate-900">
@@ -1178,7 +1217,9 @@ export function AuthModal({
                   }}
                   className="text-xs font-medium text-blue-700 hover:underline"
                 >
-                  Esqueci senha ou padrão · Recuperar por Gmail, Telefone ou GitHub
+                  {isSiteSurface
+                    ? 'Esqueci a senha · Recuperar por Gmail, Telefone ou GitHub'
+                    : 'Esqueci senha ou padrão · Recuperar por Gmail, Telefone ou GitHub'}
                 </button>
               </div>
             </form>
@@ -1406,7 +1447,11 @@ export function AuthModal({
                 >
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                     <KeyRound className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                    <span>Definir nova senha e novo padrão da IA</span>
+                    <span>
+                      {isSiteSurface
+                        ? 'Definir nova senha da IA (Versão Site)'
+                        : 'Definir nova senha e novo padrão da IA'}
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1415,12 +1460,13 @@ export function AuthModal({
                         htmlFor="auth-new-pass"
                         className="block text-xs font-medium text-slate-700"
                       >
-                        Nova senha (opcional)
+                        {isSiteSurface ? 'Nova senha obrigatória' : 'Nova senha (opcional)'}
                       </label>
                       <input
                         id="auth-new-pass"
                         type="password"
                         minLength={6}
+                        required={isSiteSurface}
                         value={newPasswordInput}
                         onChange={(e) => setNewPasswordInput(e.target.value)}
                         placeholder="Mínimo 6 caracteres"
@@ -1438,6 +1484,7 @@ export function AuthModal({
                         id="auth-new-pass-confirm"
                         type="password"
                         minLength={6}
+                        required={isSiteSurface}
                         value={confirmNewPasswordInput}
                         onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
                         placeholder="Repita a nova senha"
@@ -1446,47 +1493,53 @@ export function AuthModal({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-xs font-medium text-slate-700">
-                        Novo padrão da IA (opcional)
-                      </span>
-                      {newPatternNodes.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewPatternNodes([]);
-                            setNewPatternStatus('idle');
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
-                        >
-                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                          <span>Limpar desenho</span>
-                        </button>
-                      )}
+                  {!isSiteSurface && (
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-xs font-medium text-slate-700">
+                          Novo padrão da IA (opcional)
+                        </span>
+                        {newPatternNodes.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewPatternNodes([]);
+                              setNewPatternStatus('idle');
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            <span>Limpar desenho</span>
+                          </button>
+                        )}
+                      </div>
+                      <PatternLockPad
+                        status={newPatternStatus}
+                        disabled={isSubmitting}
+                        onComplete={(nodes) => {
+                          resetFeedback();
+                          if (nodes.length < 4) {
+                            setNewPatternStatus('error');
+                            setAuthError({ message: 'O padrão precisa conectar pelo menos 4 pontos.' });
+                            return;
+                          }
+                          setNewPatternNodes(nodes);
+                          setNewPatternStatus('verified');
+                        }}
+                      />
                     </div>
-                    <PatternLockPad
-                      status={newPatternStatus}
-                      disabled={isSubmitting}
-                      onComplete={(nodes) => {
-                        resetFeedback();
-                        if (nodes.length < 4) {
-                          setNewPatternStatus('error');
-                          setAuthError({ message: 'O padrão precisa conectar pelo menos 4 pontos.' });
-                          return;
-                        }
-                        setNewPatternNodes(nodes);
-                        setNewPatternStatus('verified');
-                      }}
-                    />
-                  </div>
+                  )}
 
                   <button
                     type="submit"
                     disabled={isSubmitting}
                     className="flex w-full min-h-[42px] items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                   >
-                    {isSubmitting ? 'Salvando alterações...' : 'Salvar nova senha e padrão'}
+                    {isSubmitting
+                      ? 'Salvando alterações...'
+                      : isSiteSurface
+                        ? 'Salvar nova senha'
+                        : 'Salvar nova senha e padrão'}
                   </button>
                 </form>
               )}
@@ -1561,33 +1614,39 @@ export function AuthModal({
 
               <FederalCpfPolicyBox cpfValue={cpfInput} compact />
 
-              <div>
-                <span className="mb-2 block text-xs font-medium text-slate-700">
-                  Desenhe o padrão de acesso desta conta
-                </span>
-                <div className="mb-2.5">
-                  <UniquePatternPolicyBox
-                    accountLabel={
-                      aiName.trim() || fullName.trim() || googleUserRef?.displayName || 'Nova conta'
-                    }
-                    compact
+              {!isSiteSurface ? (
+                <div>
+                  <span className="mb-2 block text-xs font-medium text-slate-700">
+                    Desenhe o padrão de acesso desta conta
+                  </span>
+                  <div className="mb-2.5">
+                    <UniquePatternPolicyBox
+                      accountLabel={
+                        aiName.trim() || fullName.trim() || googleUserRef?.displayName || 'Nova conta'
+                      }
+                      compact
+                    />
+                  </div>
+                  <PatternLockPad
+                    status={patternStatus}
+                    disabled={isSubmitting}
+                    onComplete={(nodes) => {
+                      resetFeedback();
+                      if (nodes.length < 4) {
+                        setPatternStatus('error');
+                        setAuthError({ message: 'Conecte pelo menos 4 pontos.' });
+                        return;
+                      }
+                      setPatternNodes(nodes);
+                      setPatternStatus('verified');
+                    }}
                   />
                 </div>
-                <PatternLockPad
-                  status={patternStatus}
-                  disabled={isSubmitting}
-                  onComplete={(nodes) => {
-                    resetFeedback();
-                    if (nodes.length < 4) {
-                      setPatternStatus('error');
-                      setAuthError({ message: 'Conecte pelo menos 4 pontos.' });
-                      return;
-                    }
-                    setPatternNodes(nodes);
-                    setPatternStatus('verified');
-                  }}
-                />
-              </div>
+              ) : (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900">
+                  Na Versão Site, o acesso usa sua conta conectada e senha, dispensando o desenho de padrão 3×3.
+                </div>
+              )}
 
               <button
                 type="submit"

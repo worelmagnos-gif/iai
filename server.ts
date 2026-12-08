@@ -6,6 +6,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { renderStandaloneLegalHtml } from './src/data/legalDocsContent.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,6 +28,21 @@ interface InteractionRequestBody {
   history?: unknown;
   systemInstruction?: unknown;
   thinkingLevel?: unknown;
+  structuredMode?: unknown;
+  tjeAuthorization?: {
+    id?: unknown;
+    tribunalCode?: unknown;
+    processOrActNumber?: unknown;
+    issuingAuthority?: unknown;
+    scope?: unknown;
+    validUntil?: unknown;
+    status?: unknown;
+  };
+  healthSecurityContext?: {
+    domain?: unknown;
+    severity?: unknown;
+    networkTarget?: unknown;
+  };
   location?: {
     latitude?: unknown;
     longitude?: unknown;
@@ -37,6 +53,139 @@ interface InteractionRequestBody {
     urlContext?: boolean;
     googleMaps?: boolean;
   };
+}
+
+type ServerStructuredMode = 'padrao' | 'saude_seguranca' | 'emergencia_tje';
+
+function parseExpiryTimestamp(raw: string): number {
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return Date.parse(`${trimmed}T23:59:59.999Z`);
+  }
+  return Date.parse(trimmed);
+}
+
+function validateTjeAuthorizationPayload(
+  raw: InteractionRequestBody['tjeAuthorization'],
+  requestedDomain?: string
+): {
+  valid: boolean;
+  reason?: string;
+  tribunalCode?: string;
+  processOrActNumber?: string;
+  issuingAuthority?: string;
+  scope?: string;
+  validUntil?: string;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      valid: false,
+      reason: 'Autorização do TJE obrigatória para ativar o chatbot em modo de emergência.',
+    };
+  }
+
+  const status = typeof raw.status === 'string' ? raw.status.trim() : '';
+  const tribunalCode = typeof raw.tribunalCode === 'string' ? raw.tribunalCode.trim().slice(0, 30) : '';
+  const processOrActNumber =
+    typeof raw.processOrActNumber === 'string' ? raw.processOrActNumber.trim().slice(0, 80) : '';
+  const issuingAuthority =
+    typeof raw.issuingAuthority === 'string' ? raw.issuingAuthority.trim().slice(0, 140) : '';
+  const scope = typeof raw.scope === 'string' ? raw.scope.trim() : '';
+  const validUntil = typeof raw.validUntil === 'string' ? raw.validUntil.trim().slice(0, 40) : '';
+
+  if (status !== 'autorizado') {
+    return {
+      valid: false,
+      reason: 'A autorização TJE informada está revogada ou inativa.',
+    };
+  }
+  if (tribunalCode.length < 2 || processOrActNumber.length < 3 || issuingAuthority.length < 3) {
+    return {
+      valid: false,
+      reason: 'Informe Tribunal Estadual (TJE), número do ato/processo e autoridade emissora válidos.',
+    };
+  }
+  if (!['saude', 'seguranca', 'saude_e_seguranca'].includes(scope)) {
+    return {
+      valid: false,
+      reason: 'Escopo da autorização TJE inválido.',
+    };
+  }
+
+  if (validUntil) {
+    const expiryMs = parseExpiryTimestamp(validUntil);
+    if (!Number.isFinite(expiryMs) || expiryMs < Date.now()) {
+      return {
+        valid: false,
+        reason: 'A autorização TJE está vencida. Atualize ou cadastre um novo ato autorizador.',
+      };
+    }
+  }
+
+  if (requestedDomain === 'saude' && scope === 'seguranca') {
+    return {
+      valid: false,
+      reason: 'A autorização TJE atual cobre apenas Segurança e não abrange a área de Saúde.',
+    };
+  }
+  if (requestedDomain === 'seguranca' && scope === 'saude') {
+    return {
+      valid: false,
+      reason: 'A autorização TJE atual cobre apenas Saúde e não abrange a área de Segurança.',
+    };
+  }
+
+  return {
+    valid: true,
+    tribunalCode,
+    processOrActNumber,
+    issuingAuthority,
+    scope,
+    validUntil,
+  };
+}
+
+function buildStructuredHealthSecurityAppendix(
+  mode: ServerStructuredMode,
+  tjeInfo: ReturnType<typeof validateTjeAuthorizationPayload>,
+  ctx: InteractionRequestBody['healthSecurityContext']
+): string {
+  if (mode === 'padrao') return '';
+
+  const domainLabel =
+    ctx?.domain === 'saude'
+      ? 'Área Médica / Rede de Saúde'
+      : ctx?.domain === 'seguranca'
+      ? 'Segurança Pública / Patrimonial'
+      : 'Articulação Integrada (Saúde + Segurança)';
+  const severityLabel =
+    typeof ctx?.severity === 'string' && ctx.severity.trim() ? ctx.severity.trim().toUpperCase() : 'AVALIAR';
+  const networkTarget =
+    typeof ctx?.networkTarget === 'string' && ctx.networkTarget.trim()
+      ? ctx.networkTarget.trim().slice(0, 100)
+      : 'Redes de Saúde e Segurança';
+
+  const lines = [
+    'PROTOCOLO DE LINGUAGEM ESTRUTURADA IAI — SAÚDE E SEGURANÇA:',
+    `Domínio prioritário: ${domainLabel} · Risco inicial: ${severityLabel} · Rede alvo: ${networkTarget}.`,
+    'Responda SEMPRE em português do Brasil utilizando exatamente esta estrutura objetiva (sem markdown decorativo, sem propagandas e sem inventar telefones ou diagnósticos fechados):',
+    '1. CLASSIFICAÇÃO OPERACIONAL — Área (Saúde, Segurança ou Integrada), Classificação de Risco (Vermelho / Laranja / Amarelo / Verde) e estado da autorização.',
+    '2. S (SITUAÇÃO) — Síntese objetiva do quadro médico ou ocorrência de segurança relatada.',
+    '3. B (CONTEXTO E LOCALIZAÇÃO) — Fatores relevantes, envolvidos, região ou coordenadas informadas.',
+    '4. A (AVALIAÇÃO TÉCNICA ESTRUTURADA) — Riscos imediatos, sinais de alerta e medidas seguras de preservação/primeiros cuidados enquanto a equipe especializada atua (sem prescrever medicamentos).',
+    '5. R (ARTICULAÇÃO COM AS REDES DE SAÚDE E SEGURANÇA) — Acionamento objetivo indicando os canais oficiais cabíveis (SAMU 192, Bombeiros 193, Polícia Militar 190, Defesa Civil 199, Disque Saúde 136, Polícia Civil 197) e as unidades reais encontradas no mapa ou cadastradas na rede do usuário.',
+  ];
+
+  if (mode === 'emergencia_tje' && tjeInfo.valid) {
+    lines.push(
+      `MODO EMERGÊNCIA CHATBOT AUTORIZADO PELO TJE ATIVO: Tribunal ${tjeInfo.tribunalCode} · Ato/Processo ${tjeInfo.processOrActNumber} · Autoridade: ${tjeInfo.issuingAuthority} · Escopo: ${tjeInfo.scope}${
+        tjeInfo.validUntil ? ` · Vigência até: ${tjeInfo.validUntil}` : ''
+      }.`,
+      'Diretriz de Emergência TJE: Priorize objetividade máxima, checklist imediato de ação por segundos/minutos e lembre expressamente que o canal via chatbot é auxiliar sob autorização TJE e não substitui a discagem direta para 192, 193 ou 190 em risco iminente à vida.'
+    );
+  }
+
+  return lines.join('\n');
 }
 
 interface FormattedStep {
@@ -290,6 +439,43 @@ async function startServer() {
           ? body.thinkingLevel
           : 'high';
 
+      const requestedMode: ServerStructuredMode =
+        body.structuredMode === 'emergencia_tje'
+          ? 'emergencia_tje'
+          : body.structuredMode === 'saude_seguranca'
+          ? 'saude_seguranca'
+          : 'padrao';
+
+      const requestedDomain =
+        typeof body.healthSecurityContext?.domain === 'string'
+          ? body.healthSecurityContext.domain
+          : undefined;
+
+      const tjeCheck =
+        requestedMode === 'emergencia_tje'
+          ? validateTjeAuthorizationPayload(body.tjeAuthorization, requestedDomain)
+          : { valid: false };
+
+      if (requestedMode === 'emergencia_tje' && !tjeCheck.valid) {
+        res.status(403).json({
+          error:
+            tjeCheck.reason ||
+            'Autorização do TJE válida é obrigatória para usar o chatbot em modo de emergência.',
+        });
+        return;
+      }
+
+      const structuredAppendix = buildStructuredHealthSecurityAppendix(
+        requestedMode,
+        tjeCheck,
+        body.healthSecurityContext
+      );
+      const baseSystemInstruction =
+        typeof body.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
+      const effectiveSystemInstruction = [baseSystemInstruction, structuredAppendix]
+        .filter(Boolean)
+        .join('\n\n');
+
       if (useGoogleMaps) {
         const historyTurns: HistoryTurn[] = Array.isArray(body.history)
           ? body.history
@@ -322,8 +508,8 @@ async function startServer() {
           },
         };
 
-        if (typeof body.systemInstruction === 'string' && body.systemInstruction.trim()) {
-          config.systemInstruction = body.systemInstruction.trim();
+        if (effectiveSystemInstruction) {
+          config.systemInstruction = effectiveSystemInstruction;
         }
 
         const lat = body.location?.latitude;
@@ -356,6 +542,8 @@ async function startServer() {
           outputText: response.text ?? '',
           steps: [],
           groundingLinks,
+          structuredMode: requestedMode,
+          tjeVerified: requestedMode === 'emergencia_tje' && tjeCheck.valid,
           usage: usageMeta?.totalTokenCount
             ? {
                 total_tokens: usageMeta.totalTokenCount,
@@ -383,8 +571,8 @@ async function startServer() {
         input,
       };
 
-      if (typeof body.systemInstruction === 'string' && body.systemInstruction.trim()) {
-        requestParams.system_instruction = body.systemInstruction.trim();
+      if (effectiveSystemInstruction) {
+        requestParams.system_instruction = effectiveSystemInstruction;
       }
 
       if (typeof body.previousInteractionId === 'string' && body.previousInteractionId.trim()) {
@@ -419,6 +607,8 @@ async function startServer() {
         outputText,
         steps: formattedSteps,
         groundingLinks: [],
+        structuredMode: requestedMode,
+        tjeVerified: requestedMode === 'emergencia_tje' && tjeCheck.valid,
         usage: interactionObj.usage ?? null,
       });
     } catch (err: unknown) {
@@ -607,6 +797,135 @@ async function startServer() {
         typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
       const rawMessage =
         errorObj?.message || 'Erro ao buscar agenda de órgãos públicos e eventos culturais.';
+      res.status(status).json({ error: rawMessage });
+    }
+  });
+
+  app.post('/api/sector-demand-summary', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        networkName?: unknown;
+        ramo?: unknown;
+        setor?: unknown;
+        region?: unknown;
+        records?: unknown;
+      };
+
+      const rawRecords = Array.isArray(body.records) ? body.records : [];
+      if (rawRecords.length === 0) {
+        res.status(400).json({
+          error: 'Selecione ou cadastre ao menos 1 registro empresarial no setor para gerar o resumo de demanda.',
+        });
+        return;
+      }
+
+      const sanitized = rawRecords
+        .slice(0, 60)
+        .map((item) => {
+          const r = (item ?? {}) as Record<string, unknown>;
+          return {
+            entityName: typeof r.entityName === 'string' ? r.entityName.trim().slice(0, 140) : 'Entidade',
+            recordType:
+              r.recordType === 'demanda' || r.recordType === 'capacidade' || r.recordType === 'contato_direto'
+                ? r.recordType
+                : 'contato_direto',
+            itemOrActivity:
+              typeof r.itemOrActivity === 'string' ? r.itemOrActivity.trim().slice(0, 400) : '',
+            isUrgent: Boolean(r.isUrgent),
+            contactPhone: typeof r.contactPhone === 'string' ? r.contactPhone.trim().slice(0, 40) : '',
+            contactChannel: typeof r.contactChannel === 'string' ? r.contactChannel.trim().slice(0, 100) : '',
+            regionLabel: typeof r.regionLabel === 'string' ? r.regionLabel.trim().slice(0, 100) : '',
+          };
+        })
+        .filter((r) => r.entityName && r.itemOrActivity);
+
+      if (sanitized.length === 0) {
+        res.status(400).json({
+          error: 'Os registros enviados não contêm dados operacionais suficientes para o resumo.',
+        });
+        return;
+      }
+
+      const networkName =
+        typeof body.networkName === 'string' && body.networkName.trim()
+          ? body.networkName.trim().slice(0, 120)
+          : 'Rede Setorial';
+      const ramo =
+        typeof body.ramo === 'string' && body.ramo.trim()
+          ? body.ramo.trim().slice(0, 60)
+          : 'Geral';
+      const setor =
+        typeof body.setor === 'string' && body.setor.trim()
+          ? body.setor.trim().slice(0, 60)
+          : 'Operacional';
+      const region =
+        typeof body.region === 'string' && body.region.trim()
+          ? body.region.trim().slice(0, 100)
+          : '';
+
+      const stats = {
+        totalRecords: sanitized.length,
+        demandas: sanitized.filter((r) => r.recordType === 'demanda').length,
+        capacidades: sanitized.filter((r) => r.recordType === 'capacidade').length,
+        contatosDiretos: sanitized.filter((r) => r.recordType === 'contato_direto').length,
+        urgentes: sanitized.filter((r) => r.isUrgent).length,
+      };
+
+      const recordsText = sanitized
+        .map((r, idx) => {
+          const contactParts = [r.contactPhone, r.contactChannel].filter(Boolean).join(' | ');
+          return `${idx + 1}. [${r.recordType.toUpperCase()}${r.isUrgent ? ' · URGÊNCIA' : ''}] ${r.entityName}${
+            r.regionLabel ? ` (${r.regionLabel})` : ''
+          } — Necessidade/Dados: ${r.itemOrActivity}${
+            contactParts ? ` — Contato direto: ${contactParts}` : ''
+          }`;
+        })
+        .join('\n');
+
+      const prompt = [
+        `Você é o analista operacional B2B da rede "${networkName}" (Ramo: ${ramo} | Setor: ${setor}${
+          region ? ` | Região de referência: ${region}` : ''
+        }).`,
+        'Analise os registros reais compartilhados abaixo e gere um RESUMO DE DEMANDA DO SETOR objetivo em português do Brasil.',
+        'REGRAS OBRIGATÓRIAS:',
+        '- PROIBIDO qualquer texto de marketing, propaganda, adjetivos promocionais, descontos ou chamadas comerciais.',
+        '- Foque exclusivamente em fatos operacionais, necessidades de produtos/serviços, capacidade disponível, urgências abertas e conexão direta entre contatos.',
+        '- Estruture em 4 tópicos curtos e práticos:',
+        '  1. Panorama da Demanda no Setor (o que as empresas mais precisam e volumes/padrões observados)',
+        '  2. Pontos de Urgência no Setor (itens sinalizados como urgentes ou gargalos imediatos)',
+        '  3. Conexões Diretas Compatíveis (quais entidades/contatos podem atender demandas existentes no mesmo ramo/setor)',
+        '  4. Próximos Contatos Recomendados (lista direta de contato objetivo para fechamento operacional)',
+        '',
+        `Estatísticas do recorte: ${stats.totalRecords} registros (${stats.demandas} demandas, ${stats.capacidades} capacidades, ${stats.contatosDiretos} contatos diretos, ${stats.urgentes} em urgência).`,
+        '',
+        'Registros da base setorial:',
+        recordsText,
+      ].join('\n');
+
+      const ai = getGenAIClient();
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: prompt,
+          config: {
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        })
+      );
+
+      res.json({
+        summaryText: (response.text ?? '').trim(),
+        stats,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: unknown) {
+      const errorObj = err as { status?: number; message?: string };
+      const status =
+        typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
+      const rawMessage =
+        errorObj?.message || 'Erro ao gerar resumo de demanda das empresas no setor.';
       res.status(status).json({ error: rawMessage });
     }
   });
@@ -801,6 +1120,31 @@ async function startServer() {
         err instanceof Error ? err.message : 'Erro ao consultar GitHub API.';
       res.status(500).json({ error: msg });
     }
+  });
+
+  const sendLegalPage = (
+    req: Request,
+    res: Response,
+    docType: 'privacidade' | 'termos' | 'google-docs'
+  ) => {
+    const forwardedProto = req.get('x-forwarded-proto');
+    const proto = forwardedProto ? forwardedProto.split(',')[0].trim() : req.protocol;
+    const host = req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`;
+    const baseUrl = `${proto}://${host}`;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderStandaloneLegalHtml(docType, baseUrl));
+  };
+
+  app.get(['/privacidade', '/privacy-policy'], (req: Request, res: Response) => {
+    sendLegalPage(req, res, 'privacidade');
+  });
+
+  app.get(['/termos', '/terms'], (req: Request, res: Response) => {
+    sendLegalPage(req, res, 'termos');
+  });
+
+  app.get('/google-docs', (req: Request, res: Response) => {
+    sendLegalPage(req, res, 'google-docs');
   });
 
   if (process.env.NODE_ENV !== 'production') {

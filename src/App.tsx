@@ -1,6 +1,6 @@
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { Menu, Plus, Users, X } from 'lucide-react';
+import { Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivitiesView } from './components/ActivitiesView';
 import { AppLockGate } from './components/AppLockGate';
@@ -8,10 +8,13 @@ import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ContactsHubPanel } from './components/ContactsHubPanel';
-import { ExitAppBalloon } from './components/ExitAppBalloon';
+import { LegalDocsView, type LegalDocTab } from './components/LegalDocsView';
+import { MobileAppShell } from './components/layout/MobileAppShell';
+import { SiteHeader } from './components/layout/SiteHeader';
 import { NetworkFeedView, type NetworkComposerPrefill } from './components/NetworkFeedView';
 import { PersonaEditor } from './components/PersonaEditor';
 import { PublicCulturalActivitiesView } from './components/PublicCulturalActivitiesView';
+import { OfflineStatusBanner } from './components/PWAInstallButton';
 import {
   RegionGeocoderBridge,
   type DetectedRegionInfo,
@@ -19,7 +22,12 @@ import {
 import { RegionalGpsMapView } from './components/RegionalGpsMapView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import type { StructuredProtocolSubmitPayload } from './components/StructuredHealthSecurityPanel';
+import { TjeAuthorizationModal } from './components/TjeAuthorizationModal';
+import { UrgencyModal } from './components/UrgencyModal';
+import { UrgencyView } from './components/UrgencyView';
 import { auth } from './firebase';
+import { useViewportSurface } from './hooks/useViewportSurface';
 import {
   loadAccessLockConfig,
   loadSavedIaList,
@@ -42,6 +50,33 @@ import {
   subscribeRegionalNetworkPosts,
 } from './services/networkService';
 import {
+  subscribeSectorNetworks,
+  subscribeSectorRecords,
+} from './services/sectorNetworkService';
+import {
+  deleteEmergencyProtocolRemote,
+  deleteTjeAuthorizationRemote,
+  isTjeAuthorizationActive,
+  loadLocalEmergencyProtocols,
+  loadLocalTjeAuthorizations,
+  revokeTjeAuthorizationRemote,
+  saveEmergencyProtocolRemote,
+  saveLocalEmergencyProtocols,
+  saveLocalTjeAuthorizations,
+  saveTjeAuthorizationRemote,
+  subscribeEmergencyProtocols,
+  subscribeTjeAuthorizations,
+  updateEmergencyProtocolStatusRemote,
+} from './services/tjeEmergencyService';
+import {
+  deleteUrgentItemRemote,
+  loadLocalUrgentItems,
+  saveLocalUrgentItems,
+  saveUrgentItemRemote,
+  subscribeUrgentItems,
+  updateUrgentItemStatusRemote,
+} from './services/urgencyService';
+import {
   fetchUserPrivateDetails,
   fetchUserProfile,
   logoutUser,
@@ -52,9 +87,23 @@ import type {
   ChatMessage,
   ContactHubEntry,
   Conversation,
+  EmergencyProtocolRecord,
+  HealthSecurityDomain,
   NetworkPost,
   PersonaConfig,
   SavedIaSummary,
+  SectorNetwork,
+  SectorRecord,
+  StructuredChatMode,
+  TjeAuthorization,
+  TjeAuthorizationScope,
+  TriageSeverity,
+  UrgencyModalPrefill,
+  UrgentItem,
+  UrgentItemKind,
+  UrgentPriority,
+  UrgentSourceContext,
+  UrgentStatus,
   UserCoordinates,
   UserPrivateDetails,
   UserProfile,
@@ -211,9 +260,52 @@ export default function App() {
   const [myNetworkPosts, setMyNetworkPosts] = useState<NetworkPost[]>([]);
   const [networkPrefill, setNetworkPrefill] = useState<NetworkComposerPrefill | null>(null);
   const [focusedNetworkPost, setFocusedNetworkPost] = useState<NetworkPost | null>(null);
+  const [sectorNetworks, setSectorNetworks] = useState<SectorNetwork[]>([]);
+  const [sectorRecords, setSectorRecords] = useState<SectorRecord[]>([]);
+  const [requestedSectorFilter, setRequestedSectorFilter] = useState<{
+    networkId?: string;
+    ramo?: string;
+    setor?: string;
+    focusRecord?: SectorRecord;
+  } | null>(null);
+  const [localUrgentItems, setLocalUrgentItems] = useState<UrgentItem[]>(loadLocalUrgentItems);
+  const [remoteUrgentItems, setRemoteUrgentItems] = useState<UrgentItem[]>([]);
+  const [urgencyModalOpen, setUrgencyModalOpen] = useState(false);
+  const [urgencyModalPrefill, setUrgencyModalPrefill] = useState<UrgencyModalPrefill | null>(null);
+  const [focusedUrgentItem, setFocusedUrgentItem] = useState<UrgentItem | null>(null);
   const [requestedGpsCategory, setRequestedGpsCategory] = useState<string | null>(null);
   const [requestedGpsQuery, setRequestedGpsQuery] = useState<string | null>(null);
   const [focusPatternSection, setFocusPatternSection] = useState(false);
+  const [legalInitialTab, setLegalInitialTab] = useState<LegalDocTab>('privacidade');
+  const {
+    preference: surfacePreference,
+    setPreference: setSurfacePreference,
+    activeSurface,
+    isNarrowScreen,
+  } = useViewportSurface();
+
+  const [structuredMode, setStructuredMode] = useState<StructuredChatMode>('padrao');
+  const [localTjeAuthorizations, setLocalTjeAuthorizations] = useState<TjeAuthorization[]>(
+    loadLocalTjeAuthorizations
+  );
+  const [remoteTjeAuthorizations, setRemoteTjeAuthorizations] = useState<TjeAuthorization[]>([]);
+  const [selectedTjeAuthId, setSelectedTjeAuthId] = useState<string | null>(null);
+  const [tjeModalOpen, setTjeModalOpen] = useState(false);
+  const [localEmergencyProtocols, setLocalEmergencyProtocols] = useState<
+    EmergencyProtocolRecord[]
+  >(loadLocalEmergencyProtocols);
+  const [remoteEmergencyProtocols, setRemoteEmergencyProtocols] = useState<
+    EmergencyProtocolRecord[]
+  >([]);
+  const [healthSecurityContext, setHealthSecurityContext] = useState<{
+    domain: HealthSecurityDomain;
+    severity: TriageSeverity;
+    networkTarget: string;
+  }>({
+    domain: 'integrada',
+    severity: 'laranja',
+    networkTarget: 'Redes de Saúde e Segurança',
+  });
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -249,6 +341,18 @@ export default function App() {
     }
   }, [localContacts]);
 
+  useEffect(() => {
+    saveLocalUrgentItems(localUrgentItems);
+  }, [localUrgentItems]);
+
+  useEffect(() => {
+    saveLocalTjeAuthorizations(localTjeAuthorizations);
+  }, [localTjeAuthorizations]);
+
+  useEffect(() => {
+    saveLocalEmergencyProtocols(localEmergencyProtocols);
+  }, [localEmergencyProtocols]);
+
   const applyProfileToPersona = useCallback((profile: UserProfile) => {
     setPersona((prev) => ({
       ...prev,
@@ -274,6 +378,11 @@ export default function App() {
         setTransientErrorsByConv({});
         setRegionalNetworkPosts([]);
         setMyNetworkPosts([]);
+        setSectorNetworks([]);
+        setSectorRecords([]);
+        setRemoteUrgentItems([]);
+        setRemoteTjeAuthorizations([]);
+        setRemoteEmergencyProtocols([]);
         return;
       }
 
@@ -346,11 +455,44 @@ export default function App() {
       (err) => setFatalError(err)
     );
 
+    const unsubSectorNetworks = subscribeSectorNetworks(
+      (items) => setSectorNetworks(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubSectorRecords = subscribeSectorRecords(
+      (items) => setSectorRecords(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubUrgentItems = subscribeUrgentItems(
+      authUser.uid,
+      (items) => setRemoteUrgentItems(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubTjeAuthorizations = subscribeTjeAuthorizations(
+      authUser.uid,
+      (items) => setRemoteTjeAuthorizations(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubEmergencyProtocols = subscribeEmergencyProtocols(
+      authUser.uid,
+      (items) => setRemoteEmergencyProtocols(items),
+      (err) => setFatalError(err)
+    );
+
     return () => {
       unsubContacts();
       unsubConvs();
       unsubRegionalNetwork();
       unsubMyNetwork();
+      unsubSectorNetworks();
+      unsubSectorRecords();
+      unsubUrgentItems();
+      unsubTjeAuthorizations();
+      unsubEmergencyProtocols();
     };
   }, [authUser]);
 
@@ -440,6 +582,50 @@ export default function App() {
     const seen = new Set(remoteContacts.map((c) => c.id));
     return [...remoteContacts, ...DEFAULT_SYSTEM_CONTACTS.filter((s) => !seen.has(s.id))];
   }, [authUser, localContacts, remoteContacts]);
+
+  const urgentItems: UrgentItem[] = useMemo(() => {
+    if (!authUser) return localUrgentItems;
+    const seen = new Set(remoteUrgentItems.map((u) => u.id));
+    return [...remoteUrgentItems, ...localUrgentItems.filter((l) => !seen.has(l.id))].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt)
+    );
+  }, [authUser, remoteUrgentItems, localUrgentItems]);
+
+  const openUrgencyCount = useMemo(
+    () => urgentItems.filter((item) => item.status === 'em_aberto').length,
+    [urgentItems]
+  );
+
+  const tjeAuthorizations: TjeAuthorization[] = useMemo(() => {
+    if (!authUser) return localTjeAuthorizations;
+    const seen = new Set(remoteTjeAuthorizations.map((t) => t.id));
+    return [...remoteTjeAuthorizations, ...localTjeAuthorizations.filter((l) => !seen.has(l.id))].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt)
+    );
+  }, [authUser, remoteTjeAuthorizations, localTjeAuthorizations]);
+
+  const activeTjeAuth = useMemo(() => {
+    if (selectedTjeAuthId) {
+      const match = tjeAuthorizations.find((item) => item.id === selectedTjeAuthId);
+      if (match && isTjeAuthorizationActive(match)) return match;
+    }
+    return tjeAuthorizations.find((item) => isTjeAuthorizationActive(item)) ?? null;
+  }, [tjeAuthorizations, selectedTjeAuthId]);
+
+  useEffect(() => {
+    if (structuredMode === 'emergencia_tje' && !activeTjeAuth) {
+      setStructuredMode('saude_seguranca');
+    }
+  }, [structuredMode, activeTjeAuth]);
+
+  const emergencyProtocols: EmergencyProtocolRecord[] = useMemo(() => {
+    if (!authUser) return localEmergencyProtocols;
+    const seen = new Set(remoteEmergencyProtocols.map((p) => p.id));
+    return [
+      ...remoteEmergencyProtocols,
+      ...localEmergencyProtocols.filter((l) => !seen.has(l.id)),
+    ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [authUser, remoteEmergencyProtocols, localEmergencyProtocols]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? conversations[0],
@@ -620,6 +806,85 @@ export default function App() {
     [authUser]
   );
 
+  const handleOpenUrgencyModal = useCallback((prefill?: UrgencyModalPrefill) => {
+    setUrgencyModalPrefill(prefill ?? null);
+    setUrgencyModalOpen(true);
+  }, []);
+
+  const handleSaveUrgentItem = useCallback(
+    async (payload: {
+      kind: UrgentItemKind;
+      title: string;
+      priority: UrgentPriority;
+      ramo?: string;
+      setor?: string;
+      details?: string;
+      contactInfo?: string;
+      regionLabel?: string;
+      latitude?: number;
+      longitude?: number;
+      sourceContext: UrgentSourceContext;
+    }) => {
+      const now = new Date().toISOString();
+      const item: UrgentItem = {
+        id: crypto.randomUUID(),
+        ownerId: authUser?.uid || 'local',
+        kind: payload.kind,
+        title: payload.title,
+        priority: payload.priority,
+        status: 'em_aberto',
+        ramo: payload.ramo,
+        setor: payload.setor,
+        details: payload.details,
+        contactInfo: payload.contactInfo,
+        regionLabel: payload.regionLabel,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        sourceContext: payload.sourceContext,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (authUser) {
+        await saveUrgentItemRemote(authUser.uid, item);
+      } else {
+        setLocalUrgentItems((prev) => [item, ...prev]);
+      }
+    },
+    [authUser]
+  );
+
+  const handleUpdateUrgentStatus = useCallback(
+    (id: string, status: UrgentStatus) => {
+      const isRemote = Boolean(authUser && remoteUrgentItems.some((u) => u.id === id));
+      if (isRemote && authUser) {
+        void updateUrgentItemStatusRemote(authUser.uid, id, { status }).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        const now = new Date().toISOString();
+        setLocalUrgentItems((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, status, updatedAt: now } : item))
+        );
+      }
+    },
+    [authUser, remoteUrgentItems]
+  );
+
+  const handleDeleteUrgentItem = useCallback(
+    (id: string) => {
+      const isRemote = Boolean(authUser && remoteUrgentItems.some((u) => u.id === id));
+      if (isRemote && authUser) {
+        void deleteUrgentItemRemote(authUser.uid, id).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalUrgentItems((prev) => prev.filter((item) => item.id !== id));
+      }
+    },
+    [authUser, remoteUrgentItems]
+  );
+
   const handleNewConversation = useCallback(() => {
     const next = createEmptyConversation();
     if (authUser) {
@@ -679,6 +944,11 @@ export default function App() {
             text: m.content,
           }));
 
+        const effectiveStructuredMode: StructuredChatMode =
+          structuredMode === 'emergencia_tje' && !activeTjeAuth
+            ? 'saude_seguranca'
+            : structuredMode;
+
         const response = await fetch('/api/interaction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -686,8 +956,23 @@ export default function App() {
             input: promptText,
             previousInteractionId,
             history,
-            systemInstruction: buildSystemInstruction(persona, contacts),
+            systemInstruction: buildSystemInstruction(persona, contacts, sectorRecords),
             thinkingLevel: persona.thinkingLevel,
+            structuredMode: effectiveStructuredMode,
+            tjeAuthorization:
+              effectiveStructuredMode === 'emergencia_tje' && activeTjeAuth
+                ? {
+                    id: activeTjeAuth.id,
+                    tribunalCode: activeTjeAuth.tribunalCode,
+                    processOrActNumber: activeTjeAuth.processOrActNumber,
+                    issuingAuthority: activeTjeAuth.issuingAuthority,
+                    scope: activeTjeAuth.scope,
+                    validUntil: activeTjeAuth.validUntil,
+                    status: activeTjeAuth.status,
+                  }
+                : undefined,
+            healthSecurityContext:
+              effectiveStructuredMode !== 'padrao' ? healthSecurityContext : undefined,
             location: userLocation ?? undefined,
             tools: overrideTools ?? persona.tools,
           }),
@@ -783,7 +1068,16 @@ export default function App() {
         setIsLoading(false);
       }
     },
-    [authUser, persona, contacts, userLocation]
+    [
+      authUser,
+      persona,
+      contacts,
+      sectorRecords,
+      userLocation,
+      structuredMode,
+      activeTjeAuth,
+      healthSecurityContext,
+    ]
   );
 
   const handleSendMessage = useCallback(
@@ -972,9 +1266,214 @@ export default function App() {
     setActiveTab('gps');
   }, []);
 
+  const handleCreateTjeAuth = useCallback(
+    async (payload: {
+      tribunalCode: string;
+      processOrActNumber: string;
+      issuingAuthority: string;
+      scope: TjeAuthorizationScope;
+      validFrom: string;
+      validUntil: string;
+      notes?: string;
+    }): Promise<TjeAuthorization> => {
+      const now = new Date().toISOString();
+      const created: TjeAuthorization = {
+        id: crypto.randomUUID(),
+        ownerId: authUser?.uid || 'local',
+        tribunalCode: payload.tribunalCode,
+        processOrActNumber: payload.processOrActNumber,
+        issuingAuthority: payload.issuingAuthority,
+        scope: payload.scope,
+        validFrom: payload.validFrom,
+        validUntil: payload.validUntil,
+        status: 'autorizado',
+        notes: payload.notes,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (authUser) {
+        await saveTjeAuthorizationRemote(authUser.uid, created);
+      } else {
+        setLocalTjeAuthorizations((prev) => [created, ...prev]);
+      }
+      setSelectedTjeAuthId(created.id);
+      return created;
+    },
+    [authUser]
+  );
+
+  const handleRevokeTjeAuth = useCallback(
+    (authId: string) => {
+      const isRemote = Boolean(authUser && remoteTjeAuthorizations.some((t) => t.id === authId));
+      if (isRemote && authUser) {
+        void revokeTjeAuthorizationRemote(authUser.uid, authId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        const now = new Date().toISOString();
+        setLocalTjeAuthorizations((prev) =>
+          prev.map((item) =>
+            item.id === authId ? { ...item, status: 'revogado', updatedAt: now } : item
+          )
+        );
+      }
+    },
+    [authUser, remoteTjeAuthorizations]
+  );
+
+  const handleDeleteTjeAuth = useCallback(
+    (authId: string) => {
+      const isRemote = Boolean(authUser && remoteTjeAuthorizations.some((t) => t.id === authId));
+      if (isRemote && authUser) {
+        void deleteTjeAuthorizationRemote(authUser.uid, authId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalTjeAuthorizations((prev) => prev.filter((item) => item.id !== authId));
+      }
+      if (selectedTjeAuthId === authId) {
+        setSelectedTjeAuthId(null);
+      }
+    },
+    [authUser, remoteTjeAuthorizations, selectedTjeAuthId]
+  );
+
+  const handleActivateEmergencyChat = useCallback((authId: string) => {
+    setSelectedTjeAuthId(authId);
+    setStructuredMode('emergencia_tje');
+    setActiveTab('chat');
+  }, []);
+
+  const handleUpdateProtocolStatus = useCallback(
+    (protocolId: string, status: EmergencyProtocolRecord['status']) => {
+      const isRemote = Boolean(
+        authUser && remoteEmergencyProtocols.some((p) => p.id === protocolId)
+      );
+      if (isRemote && authUser) {
+        void updateEmergencyProtocolStatusRemote(authUser.uid, protocolId, status).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        const now = new Date().toISOString();
+        setLocalEmergencyProtocols((prev) =>
+          prev.map((p) => (p.id === protocolId ? { ...p, status, updatedAt: now } : p))
+        );
+      }
+    },
+    [authUser, remoteEmergencyProtocols]
+  );
+
+  const handleDeleteProtocol = useCallback(
+    (protocolId: string) => {
+      const isRemote = Boolean(
+        authUser && remoteEmergencyProtocols.some((p) => p.id === protocolId)
+      );
+      if (isRemote && authUser) {
+        void deleteEmergencyProtocolRemote(authUser.uid, protocolId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalEmergencyProtocols((prev) => prev.filter((p) => p.id !== protocolId));
+      }
+    },
+    [authUser, remoteEmergencyProtocols]
+  );
+
+  const handleSubmitStructuredProtocol = useCallback(
+    async (payload: StructuredProtocolSubmitPayload) => {
+      const now = new Date().toISOString();
+      const isEmergencyMode = structuredMode === 'emergencia_tje' && Boolean(activeTjeAuth);
+      const record: EmergencyProtocolRecord = {
+        id: crypto.randomUUID(),
+        ownerId: authUser?.uid || 'local',
+        domain: payload.domain,
+        severity: payload.severity,
+        title: payload.title,
+        situation: payload.situation,
+        background: payload.background,
+        assessment: payload.assessment,
+        recommendation: payload.recommendation,
+        networkTarget: payload.networkTarget,
+        tjeAuthId: isEmergencyMode && activeTjeAuth ? activeTjeAuth.id : undefined,
+        tjeActSummary:
+          isEmergencyMode && activeTjeAuth
+            ? `${activeTjeAuth.tribunalCode} · ${activeTjeAuth.processOrActNumber}`
+            : undefined,
+        regionLabel: detectedRegion?.label || persona.referenceRegion || undefined,
+        latitude: userLocation?.latitude,
+        longitude: userLocation?.longitude,
+        status: 'aberto',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setHealthSecurityContext({
+        domain: payload.domain,
+        severity: payload.severity,
+        networkTarget: payload.networkTarget,
+      });
+
+      if (authUser) {
+        await saveEmergencyProtocolRemote(authUser.uid, record);
+      } else {
+        setLocalEmergencyProtocols((prev) => [record, ...prev]);
+      }
+
+      if (payload.alsoSaveUrgency) {
+        await handleSaveUrgentItem({
+          kind: 'servico',
+          title: payload.title,
+          priority:
+            payload.severity === 'vermelho' || payload.severity === 'laranja'
+              ? 'critica'
+              : 'hoje',
+          ramo: payload.domain === 'seguranca' ? 'Segurança e Defesa' : 'Saúde e Suprimentos',
+          setor: payload.networkTarget,
+          details: `S: ${payload.situation} | R: ${payload.recommendation}`,
+          regionLabel: detectedRegion?.label || persona.referenceRegion || undefined,
+          latitude: userLocation?.latitude,
+          longitude: userLocation?.longitude,
+          sourceContext: isEmergencyMode ? 'emergencia_tje' : 'chat',
+        });
+      }
+
+      const toolsForProtocol =
+        !persona.tools.googleMaps &&
+        !persona.tools.googleSearch &&
+        !persona.tools.codeExecution &&
+        !persona.tools.urlContext
+          ? {
+              googleMaps: true,
+              googleSearch: false,
+              codeExecution: false,
+              urlContext: false,
+            }
+          : undefined;
+
+      await handleSendMessage(payload.formattedPrompt, toolsForProtocol);
+    },
+    [
+      authUser,
+      structuredMode,
+      activeTjeAuth,
+      detectedRegion?.label,
+      persona.referenceRegion,
+      persona.tools,
+      userLocation,
+      handleSaveUrgentItem,
+      handleSendMessage,
+    ]
+  );
+
   const handleOpenAuthModal = useCallback((mode: AuthModalMode) => {
     setAuthModalMode(mode);
     setAuthModalOpen(true);
+  }, []);
+
+  const handleOpenLegal = useCallback((docTab: LegalDocTab = 'privacidade') => {
+    setLegalInitialTab(docTab);
+    setActiveTab('legal');
   }, []);
 
   const handleAuthenticated = useCallback(
@@ -1057,132 +1556,25 @@ export default function App() {
 
   const effectiveLockScope = isReconfiguringLock && authUser ? authUser.uid : lockScopeKey;
 
-  const workspaceContent = (
-    <>
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 sm:gap-8 border-b border-slate-200 bg-white px-4 sm:px-6">
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-label={sidebarOpen ? 'Fechar barra lateral' : 'Abrir barra lateral'}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden focus-visible:outline-2 focus-visible:outline-blue-600"
-          >
-            {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-          <a
-            href="#conversa"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('chat');
-            }}
-            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            IAI Magnos
-          </a>
-        </div>
+  const activeUserLabel = userProfile
+    ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+    : persona.userName || 'Sessão local';
 
-        <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto" aria-label="Navegação principal">
-          {(
-            [
-              { id: 'chat', label: 'Conversa' },
-              { id: 'network', label: 'Rede' },
-              { id: 'gps', label: 'GPS 20 km' },
-              { id: 'activities', label: 'Atividades' },
-              { id: 'civic_culture', label: 'Órgãos & Cultura' },
-              { id: 'business', label: 'Empresas' },
-              { id: 'persona', label: 'Persona' },
-              { id: 'settings', label: 'Configurações' },
-            ] as const
-          ).map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`relative min-h-[40px] px-1 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
-                  isActive
-                    ? 'text-blue-700'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-                {isActive && (
-                  <span
-                    className="absolute inset-x-0 bottom-0 h-0.5 bg-blue-700"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
+  const openUrgencyWithContext = () =>
+    handleOpenUrgencyModal({
+      sourceContext: 'manual',
+      regionLabel: detectedRegion?.label || persona.referenceRegion || undefined,
+    });
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleNewConversation}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Nova Conversa</span>
-            <span className="sm:hidden">Nova</span>
-          </button>
-          <ExitAppBalloon
-            activeLabel={
-              userProfile
-                ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
-                : persona.userName || 'Sessão local'
-            }
-            isSignedIn={Boolean(authUser)}
-            onExitApp={handleExitApp}
-            onLockOnly={handleLockApp}
-          />
-        </div>
-      </header>
-
-      <div className="flex flex-1 overflow-hidden">
-        <Sidebar
-          conversations={conversations}
-          activeId={activeConversation?.id ?? ''}
-          activeUserName={persona.userName}
-          authUser={authUser}
-          userProfile={userProfile}
-          connectedEmail={privateDetails?.connectedEmail}
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          onSelectConversation={(id) => {
-            setActiveId(id);
-            setActiveTab('chat');
-          }}
-          onDeleteConversation={handleDeleteConversation}
-          onOpenPersona={() => setActiveTab('persona')}
-          onOpenAuthModal={handleOpenAuthModal}
-          onSignOut={() => void handleExitApp()}
-          onLockApp={handleLockApp}
-        />
-
-        <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
-          {activeTab !== 'chat' && (
-            <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
-              <button
-                type="button"
-                onClick={() => setHubOpen(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
-              >
-                <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                <span>Hub de Contatos</span>
-              </button>
-            </div>
-          )}
-
-          <div className="flex-1 overflow-hidden">
+  const activeTabBody = (
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
             {activeTab === 'chat' && (
               <ChatWorkspace
                 messages={activeConversation?.messages ?? []}
                 persona={persona}
                 isLoading={isLoading}
                 userLocation={userLocation}
+                activeSurface={activeSurface}
                 locationError={locationError}
                 isLocating={isLocating}
                 liveTrackingEnabled={liveTrackingEnabled}
@@ -1199,6 +1591,20 @@ export default function App() {
                 onSaveLinkToHub={handleAddContact}
                 onOpenContactsHub={() => setHubOpen(true)}
                 onOpenNetworkLaunch={() => setActiveTab('network')}
+                onOpenUrgencyModal={handleOpenUrgencyModal}
+                structuredMode={structuredMode}
+                onChangeStructuredMode={setStructuredMode}
+                activeTjeAuth={activeTjeAuth}
+                emergencyProtocols={emergencyProtocols}
+                sectorRecords={sectorRecords}
+                contacts={contacts}
+                onOpenTjeModal={() => setTjeModalOpen(true)}
+                onSubmitStructuredProtocol={handleSubmitStructuredProtocol}
+                onUpdateProtocolStatus={handleUpdateProtocolStatus}
+                onDeleteProtocol={handleDeleteProtocol}
+                onOpenGpsEmergencySearch={(query, categoryId) =>
+                  handleOpenGpsSearch(query, categoryId)
+                }
               />
             )}
             {activeTab === 'network' && (
@@ -1232,10 +1638,22 @@ export default function App() {
                 locationError={locationError}
                 liveTrackingEnabled={liveTrackingEnabled}
                 detectedRegionLabel={detectedRegion?.label}
+                activeSurface={activeSurface}
+                onOpenContactsHub={() => setHubOpen(true)}
                 onLocateMyRegion={handleLocateMyRegion}
                 onToggleLiveTracking={handleToggleLiveTracking}
                 networkPosts={regionalNetworkPosts}
                 focusedNetworkPost={focusedNetworkPost}
+                sectorNetworks={sectorNetworks}
+                sectorRecords={sectorRecords}
+                requestedSectorFilter={requestedSectorFilter}
+                onClearRequestedSectorFilter={() => setRequestedSectorFilter(null)}
+                urgentItems={urgentItems}
+                focusedUrgentItem={focusedUrgentItem}
+                onClearFocusedUrgentItem={() => setFocusedUrgentItem(null)}
+                onOpenUrgencyModal={handleOpenUrgencyModal}
+                onOpenBusinessSectorTab={() => setActiveTab('business')}
+                onOpenUrgencyTab={() => setActiveTab('urgency')}
                 requestedCategory={requestedGpsCategory}
                 requestedSearchQuery={requestedGpsQuery}
                 onClearRequestedCategory={() => setRequestedGpsCategory(null)}
@@ -1274,17 +1692,55 @@ export default function App() {
             )}
             {activeTab === 'business' && (
               <BusinessHubView
+                authUid={authUser?.uid ?? null}
+                userProfile={userProfile}
+                personaUserName={persona.userName}
+                userLocation={userLocation}
                 contacts={contacts}
+                sectorNetworks={sectorNetworks}
+                sectorRecords={sectorRecords}
                 referenceRegion={persona.referenceRegion}
                 onAddContact={handleAddContact}
                 onDeleteContact={handleDeleteContact}
-                onLaunchBusinessChatbot={(prompt) => handleLaunchBusinessChatbot(prompt, false)}
+                onLaunchBusinessChatbot={(prompt, preferWeb) =>
+                  handleLaunchBusinessChatbot(prompt, Boolean(preferWeb))
+                }
                 onOpenGpsSearch={(query) => handleOpenGpsSearch(query, 'business')}
                 onLaunchToNetwork={(prefill) => {
                   setNetworkPrefill(prefill);
                   setActiveTab('network');
                 }}
                 onOpenGpsTaxis={handleOpenGpsTaxis}
+                onOpenAuthModal={handleOpenAuthModal}
+                onOpenSectorOnMap={(options) => {
+                  setRequestedSectorFilter(options);
+                  setActiveTab('gps');
+                }}
+                onOpenUrgencyModal={handleOpenUrgencyModal}
+              />
+            )}
+            {activeTab === 'urgency' && (
+              <UrgencyView
+                items={urgentItems}
+                userLocation={userLocation}
+                referenceRegion={detectedRegion?.label || persona.referenceRegion}
+                isSignedIn={Boolean(authUser)}
+                onOpenAddModal={handleOpenUrgencyModal}
+                onUpdateStatus={handleUpdateUrgentStatus}
+                onDeleteItem={handleDeleteUrgentItem}
+                onOpenUrgencyOnMap={(item) => {
+                  if (item.latitude != null && item.longitude != null) {
+                    setFocusedUrgentItem(item);
+                    setActiveTab('gps');
+                  } else {
+                    handleOpenGpsSearch(item.title);
+                  }
+                }}
+                onAskInChat={(prompt) => handleLaunchBusinessChatbot(prompt, false)}
+                onOpenStructuredHealthSecurity={() => {
+                  setStructuredMode(activeTjeAuth ? 'emergencia_tje' : 'saude_seguranca');
+                  setActiveTab('chat');
+                }}
               />
             )}
             {activeTab === 'persona' && (
@@ -1293,6 +1749,7 @@ export default function App() {
                 userProfile={userProfile}
                 privateDetails={privateDetails}
                 lockConfig={lockConfig}
+                activeSurface={activeSurface}
                 userLocation={userLocation}
                 isLocating={isLocating}
                 regionLocatorEnabled={regionLocatorEnabled}
@@ -1324,23 +1781,201 @@ export default function App() {
                 onUpdatePrivateDetails={(details) => setPrivateDetails(details)}
                 onOpenAuthModal={handleOpenAuthModal}
                 onLockApp={handleLockApp}
+                surfacePreference={surfacePreference}
+                activeSurface={activeSurface}
+                onChangeSurfacePreference={setSurfacePreference}
+                onOpenLegal={handleOpenLegal}
               />
             )}
-          </div>
-        </main>
+            {activeTab === 'legal' && <LegalDocsView initialTab={legalInitialTab} />}
+    </div>
+  );
 
-        <ContactsHubPanel
-          contacts={contacts}
-          isOpen={hubOpen}
-          onClose={() => setHubOpen(false)}
-          onAddContact={handleAddContact}
-          onDeleteContact={handleDeleteContact}
-          onAskChatbotAboutContact={handleAskAboutContact}
-          onOpenGpsTaxis={handleOpenGpsTaxis}
-        />
-      </div>
+  const sharedOverlays = (
+    <>
+      <Sidebar
+        conversations={conversations}
+        activeId={activeConversation?.id ?? ''}
+        activeUserName={persona.userName}
+        authUser={authUser}
+        userProfile={userProfile}
+        connectedEmail={privateDetails?.connectedEmail}
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onSelectConversation={(id) => {
+          setActiveId(id);
+          setActiveTab('chat');
+        }}
+        onDeleteConversation={handleDeleteConversation}
+        onOpenPersona={() => setActiveTab('persona')}
+        onOpenAuthModal={handleOpenAuthModal}
+        onSignOut={() => void handleExitApp()}
+        onLockApp={handleLockApp}
+        forceDrawerOnly={activeSurface === 'mobile'}
+        activeSurface={activeSurface}
+        onSwitchSurface={() =>
+          setSurfacePreference(activeSurface === 'site' ? 'mobile' : 'site')
+        }
+        onOpenLegal={handleOpenLegal}
+      />
+
+      <ContactsHubPanel
+        contacts={contacts}
+        isOpen={hubOpen}
+        onClose={() => setHubOpen(false)}
+        onAddContact={handleAddContact}
+        onDeleteContact={handleDeleteContact}
+        onAskChatbotAboutContact={handleAskAboutContact}
+        onOpenGpsTaxis={handleOpenGpsTaxis}
+        forceDrawerOnly={activeSurface === 'mobile'}
+      />
+
+      <UrgencyModal
+        isOpen={urgencyModalOpen}
+        prefill={urgencyModalPrefill}
+        referenceRegion={detectedRegion?.label || persona.referenceRegion}
+        userLocation={userLocation}
+        isLocating={isLocating}
+        onRequestLocation={handleRequestLocation}
+        onClose={() => setUrgencyModalOpen(false)}
+        onSaveUrgency={handleSaveUrgentItem}
+      />
+
+      <TjeAuthorizationModal
+        isOpen={tjeModalOpen}
+        authorizations={tjeAuthorizations}
+        selectedAuthId={activeTjeAuth?.id ?? selectedTjeAuthId}
+        onClose={() => setTjeModalOpen(false)}
+        onSelectAuth={(authId) => setSelectedTjeAuthId(authId)}
+        onCreateAuth={handleCreateTjeAuth}
+        onRevokeAuth={handleRevokeTjeAuth}
+        onDeleteAuth={handleDeleteTjeAuth}
+        onActivateEmergencyChat={handleActivateEmergencyChat}
+      />
     </>
   );
+
+  const workspaceContent =
+    activeSurface === 'mobile' ? (
+      <>
+        <OfflineStatusBanner />
+        <MobileAppShell
+          activeTab={activeTab}
+          openUrgencyCount={openUrgencyCount}
+          activeUserLabel={activeUserLabel}
+          isSignedIn={Boolean(authUser)}
+          isDesktopPreview={!isNarrowScreen && surfacePreference === 'mobile'}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onSelectTab={setActiveTab}
+          onOpenLegal={handleOpenLegal}
+          onOpenUrgencyModal={openUrgencyWithContext}
+          onOpenContactsHub={() => setHubOpen(true)}
+          onNewConversation={handleNewConversation}
+          onSwitchToSite={() => setSurfacePreference('site')}
+          onLockApp={handleLockApp}
+          onExitApp={() => void handleExitApp()}
+        >
+          {activeTabBody}
+        </MobileAppShell>
+        {sharedOverlays}
+      </>
+    ) : (
+      <>
+        <OfflineStatusBanner />
+        <SiteHeader
+          activeTab={activeTab}
+          openUrgencyCount={openUrgencyCount}
+          sidebarOpen={sidebarOpen}
+          activeUserLabel={activeUserLabel}
+          isSignedIn={Boolean(authUser)}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onSelectTab={setActiveTab}
+          onOpenLegal={handleOpenLegal}
+          onOpenUrgencyModal={openUrgencyWithContext}
+          onOpenContactsHub={() => setHubOpen(true)}
+          onNewConversation={handleNewConversation}
+          onSwitchToMobile={() => setSurfacePreference('mobile')}
+          onExitApp={() => void handleExitApp()}
+          onLockApp={handleLockApp}
+        />
+
+        <div className="flex flex-1 overflow-hidden">
+          <Sidebar
+            conversations={conversations}
+            activeId={activeConversation?.id ?? ''}
+            activeUserName={persona.userName}
+            authUser={authUser}
+            userProfile={userProfile}
+            connectedEmail={privateDetails?.connectedEmail}
+            isOpen={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            onSelectConversation={(id) => {
+              setActiveId(id);
+              setActiveTab('chat');
+            }}
+            onDeleteConversation={handleDeleteConversation}
+            onOpenPersona={() => setActiveTab('persona')}
+            onOpenAuthModal={handleOpenAuthModal}
+            onSignOut={() => void handleExitApp()}
+            onLockApp={handleLockApp}
+            forceDrawerOnly={activeTab === 'chat' || activeTab === 'gps'}
+            activeSurface={activeSurface}
+            onSwitchSurface={() => setSurfacePreference('mobile')}
+            onOpenLegal={handleOpenLegal}
+          />
+
+          <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
+            {activeTab !== 'chat' && activeTab !== 'gps' && (
+              <div className="flex xl:hidden items-center justify-end border-b border-slate-200 bg-white px-4 py-2">
+                <button
+                  type="button"
+                  onClick={() => setHubOpen(true)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                >
+                  <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Hub de Contatos</span>
+                </button>
+              </div>
+            )}
+            {activeTabBody}
+          </main>
+
+          <ContactsHubPanel
+            contacts={contacts}
+            isOpen={hubOpen}
+            onClose={() => setHubOpen(false)}
+            onAddContact={handleAddContact}
+            onDeleteContact={handleDeleteContact}
+            onAskChatbotAboutContact={handleAskAboutContact}
+            onOpenGpsTaxis={handleOpenGpsTaxis}
+            forceDrawerOnly={activeTab === 'chat' || activeTab === 'gps'}
+          />
+
+          <UrgencyModal
+            isOpen={urgencyModalOpen}
+            prefill={urgencyModalPrefill}
+            referenceRegion={detectedRegion?.label || persona.referenceRegion}
+            userLocation={userLocation}
+            isLocating={isLocating}
+            onRequestLocation={handleRequestLocation}
+            onClose={() => setUrgencyModalOpen(false)}
+            onSaveUrgency={handleSaveUrgentItem}
+          />
+
+          <TjeAuthorizationModal
+            isOpen={tjeModalOpen}
+            authorizations={tjeAuthorizations}
+            selectedAuthId={activeTjeAuth?.id ?? selectedTjeAuthId}
+            onClose={() => setTjeModalOpen(false)}
+            onSelectAuth={(authId) => setSelectedTjeAuthId(authId)}
+            onCreateAuth={handleCreateTjeAuth}
+            onRevokeAuth={handleRevokeTjeAuth}
+            onDeleteAuth={handleDeleteTjeAuth}
+            onActivateEmergencyChat={handleActivateEmergencyChat}
+          />
+        </div>
+      </>
+    );
 
   return (
     <>
@@ -1369,6 +2004,8 @@ export default function App() {
           userDisplayName={userProfile?.aiName || userProfile?.fullName || persona.userName}
           isReconfiguring={isReconfiguringLock}
           exitNotice={exitNotice}
+          activeSurface={activeSurface}
+          onSwitchSurface={(surface) => setSurfacePreference(surface)}
           onDismissExitNotice={() => setExitNotice(null)}
           onSelectIaScope={handleSelectIaScope}
           onOpenAuthModal={handleOpenAuthModal}
@@ -1384,7 +2021,7 @@ export default function App() {
           }}
         />
       ) : (
-        <div className="flex h-screen w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
+        <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
           {GOOGLE_MAPS_API_KEY ? (
             <APIProvider
               apiKey={GOOGLE_MAPS_API_KEY}
@@ -1411,6 +2048,7 @@ export default function App() {
         <AuthModal
           isOpen={authModalOpen}
           initialMode={authModalMode}
+          activeSurface={activeSurface}
           pendingGoogleUser={pendingGoogleUser}
           currentAuthUser={authUser}
           currentProfile={userProfile}

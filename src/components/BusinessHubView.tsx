@@ -2,6 +2,7 @@ import {
   ArrowRight,
   Building2,
   CarTaxiFront,
+  Database,
   ExternalLink,
   MapPin,
   MessageSquare,
@@ -9,14 +10,31 @@ import {
   Plus,
   Radio,
   Search,
+  Siren,
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { ContactHubEntry, EntityIntent, SearchScale } from '../types';
+import type {
+  ContactHubEntry,
+  EntityIntent,
+  SearchScale,
+  SectorNetwork,
+  SectorRecord,
+  UrgencyModalPrefill,
+  UserCoordinates,
+  UserProfile,
+} from '../types';
 import type { NetworkComposerPrefill } from './NetworkFeedView';
+import { SectorNetworkPanel } from './SectorNetworkPanel';
 
 interface BusinessHubViewProps {
+  authUid: string | null;
+  userProfile: UserProfile | null;
+  personaUserName: string;
+  userLocation: UserCoordinates | null;
   contacts: ContactHubEntry[];
+  sectorNetworks: SectorNetwork[];
+  sectorRecords: SectorRecord[];
   referenceRegion: string;
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onDeleteContact: (id: string) => void;
@@ -24,6 +42,14 @@ interface BusinessHubViewProps {
   onOpenGpsSearch?: (query: string) => void;
   onLaunchToNetwork?: (prefill: NetworkComposerPrefill) => void;
   onOpenGpsTaxis?: () => void;
+  onOpenAuthModal: (mode: 'login' | 'register') => void;
+  onOpenSectorOnMap: (options: {
+    networkId?: string;
+    ramo?: string;
+    setor?: string;
+    focusRecord?: SectorRecord;
+  }) => void;
+  onOpenUrgencyModal: (prefill?: UrgencyModalPrefill) => void;
 }
 
 const BUSINESS_CATEGORIES = [
@@ -39,7 +65,13 @@ const BUSINESS_CATEGORIES = [
 ];
 
 export function BusinessHubView({
+  authUid,
+  userProfile,
+  personaUserName,
+  userLocation,
   contacts,
+  sectorNetworks,
+  sectorRecords,
   referenceRegion,
   onAddContact,
   onDeleteContact,
@@ -47,7 +79,13 @@ export function BusinessHubView({
   onOpenGpsSearch,
   onLaunchToNetwork,
   onOpenGpsTaxis,
+  onOpenAuthModal,
+  onOpenSectorOnMap,
+  onOpenUrgencyModal,
 }: BusinessHubViewProps) {
+  const [businessSection, setBusinessSection] = useState<'sector_network' | 'directory'>(
+    'sector_network'
+  );
   const [matchQuery, setMatchQuery] = useState('');
   const [matchRole, setMatchRole] = useState<'buscar_fornecedor' | 'oferecer_servico'>(
     'buscar_fornecedor'
@@ -154,7 +192,23 @@ export function BusinessHubView({
             )}
             <button
               type="button"
-              onClick={() => setShowRegister((prev) => !prev)}
+              onClick={() =>
+                onOpenUrgencyModal({
+                  sourceContext: 'empresas',
+                  regionLabel: referenceRegion || undefined,
+                })
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0"
+            >
+              <Siren className="h-4 w-4" aria-hidden="true" />
+              <span>+ Urgência</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBusinessSection('directory');
+                setShowRegister((prev) => !prev);
+              }}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -163,6 +217,56 @@ export function BusinessHubView({
           </div>
         </div>
 
+        {/* Alternador entre Rede Setorial & Database e Diretório & Chatbot */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-lg bg-slate-200/70 p-1">
+            <button
+              type="button"
+              onClick={() => setBusinessSection('sector_network')}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                businessSection === 'sector_network'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Database className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+              <span>Rede Setorial no Mapa & Database ({sectorNetworks.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBusinessSection('directory')}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                businessSection === 'directory'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+              <span>Diretório & Chatbot ({contacts.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {businessSection === 'sector_network' && (
+          <SectorNetworkPanel
+            authUid={authUid}
+            userProfile={userProfile}
+            personaUserName={personaUserName}
+            referenceRegion={referenceRegion}
+            userLocation={userLocation}
+            contacts={contacts}
+            networks={sectorNetworks}
+            records={sectorRecords}
+            onOpenAuthModal={onOpenAuthModal}
+            onAddContact={onAddContact}
+            onOpenSectorOnMap={onOpenSectorOnMap}
+            onOpenUrgencyModal={onOpenUrgencyModal}
+            onLaunchBusinessChatbot={onLaunchBusinessChatbot}
+          />
+        )}
+
+        {businessSection === 'directory' && (
+          <>
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -503,6 +607,25 @@ export function BusinessHubView({
                   <button
                     type="button"
                     onClick={() =>
+                      onOpenUrgencyModal({
+                        kind: entry.intent === 'oferta' ? 'produto' : 'servico',
+                        title: `${entry.name}`,
+                        priority: 'hoje',
+                        setor: entry.category,
+                        details: entry.notes || `Contato empresarial em ${entry.category}.`,
+                        contactInfo: entry.phone || entry.websiteOrMap,
+                        regionLabel: entry.region || referenceRegion,
+                        sourceContext: 'empresas',
+                      })
+                    }
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    <Siren className="h-3 w-3" aria-hidden="true" />
+                    <span>Urgência</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
                       onLaunchBusinessChatbot(
                         `Conecte-me com "${entry.name}" (${entry.category}${
                           entry.phone ? `, Tel: ${entry.phone}` : ''
@@ -519,6 +642,8 @@ export function BusinessHubView({
             ))}
           </div>
         </section>
+          </>
+        )}
       </div>
     </div>
   );

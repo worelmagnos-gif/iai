@@ -1,40 +1,39 @@
 import {
-  BedDouble,
   BookmarkPlus,
-  Briefcase,
-  CarTaxiFront,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
   Copy,
-  Crosshair,
   ExternalLink,
-  Fuel,
   Globe,
-  GraduationCap,
-  Hospital,
   Link2,
   MapPin,
-  Navigation,
-  Phone,
-  Pill,
-  Radio,
   RotateCcw,
+  Scale,
   Send,
   ShieldAlert,
+  Siren,
+  Stethoscope,
   Terminal,
-  Users,
-  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  StructuredHealthSecurityPanel,
+  type StructuredProtocolSubmitPayload,
+} from './StructuredHealthSecurityPanel';
 import type {
   ChatMessage,
   ContactHubEntry,
+  EmergencyProtocolRecord,
   GroundingLink,
   InteractionStep,
   PersonaConfig,
+  SectorRecord,
+  StructuredChatMode,
   ThinkingLevelOption,
+  TjeAuthorization,
+  UrgencyModalPrefill,
   UserCoordinates,
 } from '../types';
 
@@ -45,89 +44,36 @@ interface ChatWorkspaceProps {
   persona: PersonaConfig;
   isLoading: boolean;
   userLocation: UserCoordinates | null;
-  locationError: string | null;
-  isLocating: boolean;
+  activeSurface?: 'site' | 'mobile';
+  locationError?: string | null;
+  isLocating?: boolean;
   liveTrackingEnabled?: boolean;
   regionLocatorEnabled?: boolean;
   detectedRegionLabel?: string | null;
   onLocateMyRegion?: () => void;
   onToggleRegionLocator?: () => void;
-  onRequestLocation: () => void;
+  onRequestLocation?: () => void;
   onToggleLiveTracking?: () => void;
-  onClearLocation: () => void;
+  onClearLocation?: () => void;
   onSendMessage: (text: string) => void;
   onRetryMessage: (messageIndex: number) => void;
   onUpdatePersona: (updater: (prev: PersonaConfig) => PersonaConfig) => void;
   onSaveLinkToHub: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
-  onOpenContactsHub: () => void;
+  onOpenContactsHub?: () => void;
   onOpenNetworkLaunch?: () => void;
+  onOpenUrgencyModal?: (prefill?: UrgencyModalPrefill) => void;
+  structuredMode: StructuredChatMode;
+  onChangeStructuredMode: (mode: StructuredChatMode) => void;
+  activeTjeAuth: TjeAuthorization | null;
+  emergencyProtocols: EmergencyProtocolRecord[];
+  sectorRecords: SectorRecord[];
+  contacts: ContactHubEntry[];
+  onOpenTjeModal: () => void;
+  onSubmitStructuredProtocol: (payload: StructuredProtocolSubmitPayload) => Promise<void> | void;
+  onUpdateProtocolStatus: (id: string, status: EmergencyProtocolRecord['status']) => void;
+  onDeleteProtocol: (id: string) => void;
+  onOpenGpsEmergencySearch?: (query: string, categoryId?: string) => void;
 }
-
-const QUICK_SERVICE_CATEGORIES = [
-  {
-    id: 'telefones',
-    label: 'Telefones Úteis',
-    icon: Phone,
-    query: 'Liste os principais telefones de emergência e contatos úteis de utilidade pública',
-    requiresRegionIfNoGps: false,
-  },
-  {
-    id: 'taxis',
-    label: 'Táxis na Área',
-    icon: CarTaxiFront,
-    query: 'Busque pontos de táxi, cooperativas e centrais de rádio táxi na área com endereço e número de telefone para contato',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'socorro',
-    label: 'Locais de Socorro',
-    icon: ShieldAlert,
-    query: 'Busque locais de socorro, pronto-socorros, bombeiros e delegacias',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'abastecimento',
-    label: 'Abastecimento e Conveniência',
-    icon: Fuel,
-    query: 'Busque postos de combustível, lojas de conveniência e pontos de abastecimento',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'hospitais',
-    label: 'Hospitais',
-    icon: Hospital,
-    query: 'Busque hospitais e centros médicos com endereço e telefone se disponível',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'farmacias',
-    label: 'Farmácias',
-    icon: Pill,
-    query: 'Busque farmácias e drogarias (destacando unidades 24 horas se houver)',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'escolas',
-    label: 'Escolas',
-    icon: GraduationCap,
-    query: 'Busque escolas, colégios e instituições de ensino',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'hoteis',
-    label: 'Descanso e Hotéis',
-    icon: BedDouble,
-    query: 'Busque hotéis, pousadas e locais de descanso para hospedagem',
-    requiresRegionIfNoGps: true,
-  },
-  {
-    id: 'empresarial',
-    label: 'Empresas e Fornecedores',
-    icon: Briefcase,
-    query: 'Busque empresas, fornecedores de produtos e prestadores de serviços específicos com contato',
-    requiresRegionIfNoGps: true,
-  },
-] as const;
 
 const THINKING_OPTIONS: Array<{ value: ThinkingLevelOption; label: string }> = [
   { value: 'low', label: 'Baixo' },
@@ -345,23 +291,26 @@ export function ChatWorkspace({
   persona,
   isLoading,
   userLocation,
-  locationError,
-  isLocating,
-  liveTrackingEnabled = false,
-  regionLocatorEnabled = true,
+  activeSurface = 'site',
   detectedRegionLabel = null,
-  onLocateMyRegion,
-  onToggleRegionLocator,
-  onRequestLocation,
-  onToggleLiveTracking,
-  onClearLocation,
   onSendMessage,
   onRetryMessage,
   onUpdatePersona,
   onSaveLinkToHub,
-  onOpenContactsHub,
-  onOpenNetworkLaunch,
+  onOpenUrgencyModal,
+  structuredMode,
+  onChangeStructuredMode,
+  activeTjeAuth,
+  emergencyProtocols,
+  sectorRecords,
+  contacts,
+  onOpenTjeModal,
+  onSubmitStructuredProtocol,
+  onUpdateProtocolStatus,
+  onDeleteProtocol,
+  onOpenGpsEmergencySearch,
 }: ChatWorkspaceProps) {
+  const isMobileSurface = activeSurface === 'mobile';
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
@@ -369,20 +318,6 @@ export function ChatWorkspace({
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
-  const trimmedInput = input.trim();
-  const googleMapsShortcutUrl = trimmedInput
-    ? userLocation
-      ? `https://www.google.com/maps/search/${encodeURIComponent(
-          activeRegionText ? `${trimmedInput} ${activeRegionText}` : trimmedInput
-        )}/@${userLocation.latitude},${userLocation.longitude},15z`
-      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-          activeRegionText ? `${trimmedInput}, ${activeRegionText}` : trimmedInput
-        )}`
-    : userLocation
-    ? `https://www.google.com/maps/search/?api=1&query=${userLocation.latitude},${userLocation.longitude}`
-    : activeRegionText
-    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(activeRegionText)}`
-    : 'https://www.google.com/maps';
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -394,44 +329,6 @@ export function ChatWorkspace({
     if (!trimmed || isLoading) return;
     onSendMessage(trimmed);
     setInput('');
-  };
-
-  const handleQuickCategory = (category: (typeof QUICK_SERVICE_CATEGORIES)[number]) => {
-    if (isLoading) return;
-
-    if (!persona.tools.googleMaps && category.id !== 'telefones') {
-      onUpdatePersona((prev) => ({
-        ...prev,
-        tools: {
-          googleMaps: true,
-          codeExecution: false,
-          googleSearch: false,
-          urlContext: false,
-        },
-      }));
-    }
-
-    const region = persona.referenceRegion.trim();
-    if (userLocation) {
-      const prompt = region
-        ? `${category.query} perto da minha localização atual (região de ${region}).`
-        : `${category.query} perto da minha localização atual.`;
-      onSendMessage(prompt);
-      return;
-    }
-
-    if (region) {
-      onSendMessage(`${category.query} em ${region}.`);
-      return;
-    }
-
-    if (!category.requiresRegionIfNoGps) {
-      onSendMessage(`${category.query}.`);
-      return;
-    }
-
-    setInput(`${category.query} em `);
-    composerRef.current?.focus();
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -446,128 +343,169 @@ export function ChatWorkspace({
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
-      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+      {/* Barra de Articulação Saúde & Segurança + Autorização TJE */}
+      <div
+        className={`border-b border-slate-200 bg-white ${
+          isMobileSurface ? 'px-3 py-2' : 'px-4 py-2 sm:px-8'
+        }`}
+      >
+        <div
+          className={`mx-auto flex max-w-3xl items-center justify-between gap-2 ${
+            isMobileSurface ? 'overflow-x-auto no-scrollbar flex-nowrap' : 'flex-wrap'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-1.5 ${
+              isMobileSurface ? 'flex-nowrap shrink-0' : 'flex-wrap'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeStructuredMode('padrao')}
+              className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+              } ${
+                structuredMode === 'padrao'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {isMobileSurface ? 'Padrão' : 'Conversa Padrão'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeStructuredMode('saude_seguranca')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+              } ${
+                structuredMode === 'saude_seguranca'
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100'
+              }`}
+            >
+              <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isMobileSurface ? 'Saúde & Seg. (SBAR)' : 'Saúde & Segurança (SBAR)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTjeAuth) {
+                  onChangeStructuredMode('emergencia_tje');
+                } else {
+                  onOpenTjeModal();
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+              } ${
+                structuredMode === 'emergencia_tje'
+                  ? 'border-red-600 bg-red-600 text-white'
+                  : 'border-red-200 bg-red-50/80 text-red-800 hover:bg-red-100'
+              }`}
+            >
+              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {activeTjeAuth
+                  ? isMobileSurface
+                    ? 'Emergência TJE'
+                    : 'Emergência Chatbot (TJE Ativo)'
+                  : isMobileSurface
+                    ? 'Emergência (TJE)'
+                    : 'Emergência Chatbot (Requer TJE)'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] shrink-0">
+            {activeTjeAuth && !isMobileSurface && (
+              <span className="hidden sm:inline text-slate-600 tabular-nums">
+                {activeTjeAuth.tribunalCode} · {activeTjeAuth.processOrActNumber}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onOpenTjeModal}
+              className={`inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[30px]'
+              }`}
+            >
+              <Scale className="h-3 w-3 text-blue-700" aria-hidden="true" />
+              <span>{activeTjeAuth ? 'Gerir TJE' : 'TJE'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        className={`flex-1 overflow-y-auto ${
+          isMobileSurface ? 'px-3.5 py-4' : 'px-4 py-6 sm:px-8'
+        }`}
+      >
         <div className="mx-auto max-w-3xl">
+          {structuredMode !== 'padrao' && (
+            <StructuredHealthSecurityPanel
+              structuredMode={structuredMode}
+              activeTjeAuth={activeTjeAuth}
+              emergencyProtocols={emergencyProtocols}
+              sectorRecords={sectorRecords}
+              contacts={contacts}
+              userLocation={userLocation}
+              referenceRegion={activeRegionText}
+              isLoading={isLoading}
+              onSubmitProtocol={onSubmitStructuredProtocol}
+              onUpdateProtocolStatus={onUpdateProtocolStatus}
+              onDeleteProtocol={onDeleteProtocol}
+              onOpenTjeModal={onOpenTjeModal}
+              onOpenGpsEmergencySearch={onOpenGpsEmergencySearch}
+            />
+          )}
           {messages.length === 0 ? (
-            <div className="py-4 sm:py-6">
-              <div className="flex flex-col items-center text-center">
-                <div className="mb-4 h-16 w-16 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-                  {!imgFailed ? (
-                    <img
-                      src={EMBLEM_URL}
-                      alt="Emblema arquitetônico da IAI Magnos"
-                      referrerPolicy="no-referrer"
-                      onError={() => setImgFailed(true)}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-slate-900 text-lg font-semibold tracking-tight text-white">
-                      IAI
-                    </div>
-                  )}
-                </div>
-
-                <h1
-                  className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900"
-                  style={{ textWrap: 'balance' }}
-                >
-                  IAI Magnos
-                </h1>
-                <p className="mt-1.5 text-sm text-slate-500">
-                  Inteligência Artificial Internacional · Usuário ativo: {persona.userName || 'Magnos'}
-                </p>
-
-                {persona.greetingEnabled && persona.greetingPhrase.trim() && (
-                  <blockquote className="mt-5 max-w-xl rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-sm sm:text-base text-slate-800 leading-relaxed">
-                    “{persona.greetingPhrase}”
-                  </blockquote>
+            <div
+              className={`flex flex-col items-center justify-center text-center ${
+                isMobileSurface ? 'min-h-[34vh] py-4' : 'min-h-[52vh] py-8'
+              }`}
+            >
+              <div
+                className={`mb-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs ${
+                  isMobileSurface ? 'h-14 w-14' : 'h-16 w-16'
+                }`}
+              >
+                {!imgFailed ? (
+                  <img
+                    src={EMBLEM_URL}
+                    alt="Emblema arquitetônico da IAI Magnos"
+                    referrerPolicy="no-referrer"
+                    onError={() => setImgFailed(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-slate-900 text-lg font-semibold tracking-tight text-white">
+                    IAI
+                  </div>
                 )}
               </div>
 
-              <div className="mt-7">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-xs font-semibold text-slate-700">
-                    Busca rápida de serviços, empresas e contatos úteis
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                    <span>
-                      {detectedRegionLabel
-                        ? `Minha região ativa: ${detectedRegionLabel}`
-                        : userLocation && persona.referenceRegion.trim()
-                        ? `Minha região: ${persona.referenceRegion.trim()}`
-                        : userLocation
-                        ? 'GPS ativo para busca próxima'
-                        : persona.referenceRegion.trim()
-                        ? `Região: ${persona.referenceRegion.trim()}`
-                        : 'Informe a cidade abaixo ou ative o localizador'}
-                    </span>
-                    {onLocateMyRegion && (
-                      <button
-                        type="button"
-                        onClick={onLocateMyRegion}
-                        disabled={isLocating}
-                        className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
-                      >
-                        <Crosshair className="h-3 w-3" aria-hidden="true" />
-                        <span>{isLocating ? 'Localizando...' : 'Localizar Minha Região'}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+              <h1
+                className={`font-semibold tracking-tight text-slate-900 ${
+                  isMobileSurface ? 'text-xl' : 'text-2xl sm:text-3xl'
+                }`}
+                style={{ textWrap: 'balance' }}
+              >
+                IAI Magnos
+              </h1>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500">
+                Inteligência Artificial Internacional · Usuário ativo: {persona.userName || 'Magnos'}
+              </p>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {QUICK_SERVICE_CATEGORIES.map((cat) => {
-                    const IconComponent = cat.icon;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => handleQuickCategory(cat)}
-                        className="group flex min-h-[46px] items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/30 focus-visible:outline-2 focus-visible:outline-blue-600"
-                      >
-                        <IconComponent
-                          className="h-4 w-4 shrink-0 text-blue-700"
-                          aria-hidden="true"
-                        />
-                        <span className="text-sm font-medium text-slate-900 group-hover:text-blue-800">
-                          {cat.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => onSendMessage('Olá, quem é você e como pode me ajudar hoje?')}
-                  className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/30 focus-visible:outline-2 focus-visible:outline-blue-600"
-                >
-                  <span className="text-sm font-semibold text-slate-900">
-                    Confirmar identidade da IAI Magnos
-                  </span>
-                  <span className="mt-1 text-xs text-slate-500">
-                    Testa a saudação oficial configurada para {persona.userName || 'Magnos'}.
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendMessage(
-                      'Preciso encontrar fornecedores de embalagens e serviços logísticos na região com telefone de contato.'
-                    )
-                  }
-                  className="flex flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/30 focus-visible:outline-2 focus-visible:outline-blue-600"
-                >
-                  <span className="text-sm font-semibold text-slate-900">
-                    Auxílio empresarial B2B e contatos
-                  </span>
-                  <span className="mt-1 text-xs text-slate-500">
-                    Localiza empresas, produtos e contatos diretos das entidades.
-                  </span>
-                </button>
-              </div>
+              <blockquote
+                className={`mt-4 max-w-xl rounded-xl border border-slate-200 bg-white text-slate-800 leading-relaxed shadow-xs ${
+                  isMobileSurface ? 'px-4 py-3 text-sm' : 'px-5 py-3.5 text-sm sm:text-base'
+                }`}
+              >
+                “{persona.greetingPhrase.trim() || 'Sim, sou a IAI Magnos. Como posso ajudar você hoje?'}”
+              </blockquote>
             </div>
           ) : (
             <div className="space-y-5 pb-4">
@@ -641,23 +579,47 @@ export function ChatWorkspace({
                               </>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(msg.id, msg.content)}
-                            className="inline-flex min-h-[30px] items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
-                          >
-                            {copiedId === msg.id ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                                <span className="text-emerald-700">Copiado</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Copiar</span>
-                              </>
+                          <div className="flex items-center gap-1.5">
+                            {onOpenUrgencyModal && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenUrgencyModal({
+                                    kind: 'servico',
+                                    title: msg.content.split('\n')[0]?.slice(0, 100) || 'Urgência do Chat',
+                                    priority: structuredMode === 'emergencia_tje' ? 'critica' : 'hoje',
+                                    details: msg.content.slice(0, 750),
+                                    regionLabel: activeRegionText || undefined,
+                                    latitude: userLocation?.latitude,
+                                    longitude: userLocation?.longitude,
+                                    sourceContext:
+                                      structuredMode === 'emergencia_tje' ? 'emergencia_tje' : 'chat',
+                                  })
+                                }
+                                className="inline-flex min-h-[30px] items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                              >
+                                <Siren className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Urgência</span>
+                              </button>
                             )}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(msg.id, msg.content)}
+                              className="inline-flex min-h-[30px] items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
+                            >
+                              {copiedId === msg.id ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                                  <span className="text-emerald-700">Copiado</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Copiar</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -685,166 +647,20 @@ export function ChatWorkspace({
         </div>
       </div>
 
-      <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-8 sm:py-4">
-        <form onSubmit={handleSubmit} className="mx-auto max-w-3xl space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex items-center">
-                <MapPin
-                  className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={persona.referenceRegion}
-                  onChange={(e) =>
-                    onUpdatePersona((prev) => ({
-                      ...prev,
-                      referenceRegion: e.target.value,
-                    }))
-                  }
-                  placeholder="Cidade ou bairro (ex: Goiânia, GO)"
-                  aria-label="Cidade ou região de referência"
-                  className="min-h-[36px] w-52 sm:w-60 rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              {onLocateMyRegion && (
-                <button
-                  type="button"
-                  onClick={onLocateMyRegion}
-                  disabled={isLocating}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isLocating ? 'Localizando região...' : 'Localizar Minha Região'}</span>
-                </button>
-              )}
-
-              {onToggleRegionLocator && (
-                <button
-                  type="button"
-                  onClick={onToggleRegionLocator}
-                  aria-pressed={regionLocatorEnabled}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    regionLocatorEnabled
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{regionLocatorEnabled ? 'Auto-região: Ativa' : 'Auto-região: Manual'}</span>
-                </button>
-              )}
-
-              {userLocation ? (
-                <button
-                  type="button"
-                  onClick={onClearLocation}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  <Crosshair className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                  <span className="tabular-nums">
-                    GPS ({userLocation.latitude.toFixed(3)}, {userLocation.longitude.toFixed(3)})
-                  </span>
-                  <X className="h-3 w-3 ml-0.5" aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onRequestLocation}
-                  disabled={isLocating}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Crosshair className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  <span>{isLocating ? 'Obtendo GPS...' : 'Usar meu GPS'}</span>
-                </button>
-              )}
-
-              {onToggleLiveTracking && (
-                <button
-                  type="button"
-                  onClick={onToggleLiveTracking}
-                  aria-pressed={liveTrackingEnabled}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    liveTrackingEnabled
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{liveTrackingEnabled ? 'GPS ao Vivo Ativo' : 'GPS ao Vivo'}</span>
-                </button>
-              )}
-
-              <a
-                href={googleMapsShortcutUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => {
-                  if (!userLocation && !isLocating) {
-                    onRequestLocation();
-                  }
-                }}
-                title={
-                  userLocation
-                    ? `Abrir localização atual (${userLocation.latitude.toFixed(5)}, ${userLocation.longitude.toFixed(5)}) no Google Maps`
-                    : 'Abrir atalho direto no Google Maps'
-                }
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 whitespace-nowrap shrink-0"
-              >
-                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
-                  {trimmedInput
-                    ? 'Buscar no Google Maps'
-                    : userLocation
-                    ? 'Google Maps · Localização atual'
-                    : 'Google Maps'}
-                </span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-
-              {onOpenNetworkLaunch && (
-                <button
-                  type="button"
-                  onClick={onOpenNetworkLaunch}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
-                >
-                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Lançar na Rede</span>
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onOpenContactsHub}
-              className="inline-flex xl:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
-            >
-              <Users className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-              <span>Hub de Contatos</span>
-            </button>
-          </div>
-
-          {detectedRegionLabel && (
-            <div className="text-xs text-slate-600">
-              Região identificada pelo Localizador Minha Região:{' '}
-              <span className="font-semibold text-slate-900">{detectedRegionLabel}</span>
-            </div>
-          )}
-
-          {locationError && (
-            <div className="text-xs text-red-600">{locationError}</div>
-          )}
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 focus-within:border-blue-600 focus-within:bg-white transition-colors">
+      <div
+        className={`border-t border-slate-200 bg-white ${
+          isMobileSurface ? 'px-3 py-2.5' : 'px-4 py-3 sm:px-8 sm:py-4'
+        }`}
+      >
+        <form onSubmit={handleSubmit} className="mx-auto max-w-3xl">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2 sm:p-2.5 focus-within:border-blue-600 focus-within:bg-white transition-colors">
             <label htmlFor="chat-composer" className="sr-only">
               Mensagem para IAI Magnos
             </label>
             <textarea
               ref={composerRef}
               id="chat-composer"
-              rows={2}
+              rows={isMobileSurface ? 2 : 2}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -853,12 +669,20 @@ export function ChatWorkspace({
                   handleSubmit();
                 }
               }}
-              placeholder="Peça produtos, serviços para empresas, telefones úteis, socorro, hospitais, escolas, farmácias ou hotéis..."
-              className="w-full resize-none bg-transparent px-2 py-1 text-sm sm:text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
+              placeholder="Peça produtos, serviços, hospitais, táxis ou socorro..."
+              className="w-full resize-none bg-transparent px-2 py-1 text-base sm:text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
             />
 
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              className={`mt-2 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2 ${
+                isMobileSurface ? 'flex-nowrap' : 'flex-wrap'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-1.5 min-w-0 ${
+                  isMobileSurface ? 'flex-1 overflow-x-auto no-scrollbar flex-nowrap' : 'flex-wrap'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() =>
@@ -872,7 +696,9 @@ export function ChatWorkspace({
                       },
                     }))
                   }
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  } ${
                     persona.tools.googleMaps
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
                       : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
@@ -880,7 +706,7 @@ export function ChatWorkspace({
                   title="Ativa pesquisa em tempo real conectada ao Google Maps"
                 >
                   <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Google Maps (Tempo Real)</span>
+                  <span>{isMobileSurface ? 'Maps' : 'Google Maps (Tempo Real)'}</span>
                 </button>
 
                 <button
@@ -895,14 +721,16 @@ export function ChatWorkspace({
                       },
                     }))
                   }
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  } ${
                     persona.tools.googleSearch
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
                       : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
                   }`}
                 >
                   <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Pesquisa Web</span>
+                  <span>{isMobileSurface ? 'Web' : 'Pesquisa Web'}</span>
                 </button>
 
                 <button
@@ -917,14 +745,16 @@ export function ChatWorkspace({
                       },
                     }))
                   }
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  } ${
                     persona.tools.codeExecution
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
                       : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
                   }`}
                 >
                   <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Código Python</span>
+                  <span>{isMobileSurface ? 'Python' : 'Código Python'}</span>
                 </button>
 
                 <button
@@ -939,14 +769,16 @@ export function ChatWorkspace({
                       },
                     }))
                   }
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  } ${
                     persona.tools.urlContext
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
                       : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
                   }`}
                 >
                   <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Contexto URL</span>
+                  <span>{isMobileSurface ? 'URL' : 'Contexto URL'}</span>
                 </button>
 
                 <label htmlFor="thinking-select" className="sr-only">
@@ -961,21 +793,25 @@ export function ChatWorkspace({
                       thinkingLevel: e.target.value as ThinkingLevelOption,
                     }))
                   }
-                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+                  className={`rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none shrink-0 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  }`}
                 >
                   {THINKING_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
-                      Raciocínio: {opt.label}
+                      {isMobileSurface ? opt.label : `Raciocínio: ${opt.label}`}
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="submit"
                   disabled={!input.trim() || isLoading}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2"
+                  className={`inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 ${
+                    isMobileSurface ? 'min-h-[44px]' : 'min-h-[40px]'
+                  }`}
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Enviar</span>

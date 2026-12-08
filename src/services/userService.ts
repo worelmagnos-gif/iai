@@ -35,6 +35,7 @@ import { isValidE164Phone, toE164Phone } from '../utils/phone';
 import {
   generateSaltHex,
   hashPattern,
+  loadAccessLockConfig,
   saveAccessLockConfig,
   upsertSavedIaSummary,
   type AccessLockConfig,
@@ -295,11 +296,15 @@ export function syncLocalIaLockCache(
     connectedEmail: privateDetails?.connectedEmail,
   });
 
+  const existingLocal = loadAccessLockConfig(profile.uid);
+
   if (privateDetails?.patternHash && privateDetails?.patternSalt) {
     const config: AccessLockConfig = {
       enabled: true,
       patternHash: privateDetails.patternHash,
       patternSalt: privateDetails.patternSalt,
+      passwordHash: existingLocal?.passwordHash,
+      passwordSalt: existingLocal?.passwordSalt,
       digitalMethod: privateDetails.digitalMethod ?? 'pattern_only',
       credentialId: privateDetails.credentialId,
       updatedAt: new Date().toISOString(),
@@ -308,7 +313,7 @@ export function syncLocalIaLockCache(
     return config;
   }
 
-  return null;
+  return existingLocal;
 }
 
 export async function createUserProfileAndPrivateInfo(params: {
@@ -417,7 +422,10 @@ export async function createUserProfileAndPrivateInfo(params: {
   if (patternHash && patternSalt) {
     privatePayload.patternHash = patternHash;
     privatePayload.patternSalt = patternSalt;
-    privatePayload.digitalMethod = params.digitalMethod ?? 'pattern_only';
+    privatePayload.digitalMethod =
+      params.digitalMethod === 'webauthn' || params.digitalMethod === 'touch_hold'
+        ? params.digitalMethod
+        : 'pattern_only';
     if (params.credentialId) {
       privatePayload.credentialId = params.credentialId;
     }

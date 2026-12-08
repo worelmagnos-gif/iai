@@ -4,8 +4,10 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
+  Monitor,
   Search,
   ShieldCheck,
+  Smartphone,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -13,6 +15,7 @@ import { useMemo, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import type { Conversation, UserProfile } from '../types';
 import type { AuthModalMode } from './AuthModal';
+import type { LegalDocTab } from './LegalDocsView';
 
 interface SidebarProps {
   conversations: Conversation[];
@@ -29,6 +32,10 @@ interface SidebarProps {
   onOpenAuthModal: (mode: AuthModalMode) => void;
   onSignOut: () => void;
   onLockApp: () => void;
+  forceDrawerOnly?: boolean;
+  activeSurface?: 'site' | 'mobile';
+  onSwitchSurface?: () => void;
+  onOpenLegal?: (docTab?: LegalDocTab) => void;
 }
 
 function formatShortDate(iso: string): string {
@@ -58,6 +65,10 @@ export function Sidebar({
   onOpenAuthModal,
   onSignOut,
   onLockApp,
+  forceDrawerOnly = false,
+  activeSurface = 'site',
+  onSwitchSurface,
+  onOpenLegal,
 }: SidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -279,18 +290,84 @@ export function Sidebar({
           className="flex w-full min-h-[38px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
         >
           <Lock className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-          <span>Bloquear acesso (Padrão + Digital)</span>
+          <span>
+            {activeSurface === 'site'
+              ? 'Bloquear acesso (Senha)'
+              : 'Bloquear acesso (Padrão + Digital)'}
+          </span>
         </button>
+
+        {onSwitchSurface && (
+          <button
+            type="button"
+            onClick={() => {
+              onSwitchSurface();
+              onClose();
+            }}
+            className="flex w-full min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+          >
+            {activeSurface === 'site' ? (
+              <>
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Versão Mobile (App)</span>
+              </>
+            ) : (
+              <>
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Versão Site (Web)</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {onOpenLegal && (
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-1 text-[11px] text-slate-500">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenLegal('privacidade');
+                onClose();
+              }}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Privacidade
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenLegal('termos');
+                onClose();
+              }}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Termos de Uso
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenLegal('google');
+                onClose();
+              }}
+              className="hover:text-slate-900 hover:underline"
+            >
+              Docs Google
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
 
   return (
     <>
-      <aside className="hidden lg:block w-[268px] shrink-0 h-full">{content}</aside>
+      {!forceDrawerOnly && (
+        <aside className="hidden lg:block w-[268px] shrink-0 h-full">{content}</aside>
+      )}
 
       {isOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div className={`fixed inset-0 z-50 flex ${forceDrawerOnly ? '' : 'lg:hidden'}`}>
           <div
             className="fixed inset-0 bg-slate-900/40"
             onClick={onClose}

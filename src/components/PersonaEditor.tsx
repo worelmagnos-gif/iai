@@ -15,6 +15,7 @@ interface PersonaEditorProps {
   userProfile?: UserProfile | null;
   privateDetails?: UserPrivateDetails | null;
   lockConfig?: AccessLockConfig | null;
+  activeSurface?: 'site' | 'mobile';
   userLocation?: UserCoordinates | null;
   isLocating?: boolean;
   regionLocatorEnabled?: boolean;
@@ -35,6 +36,7 @@ export function PersonaEditor({
   userProfile,
   privateDetails,
   lockConfig,
+  activeSurface = 'site',
   userLocation = null,
   isLocating = false,
   regionLocatorEnabled = true,
@@ -49,6 +51,7 @@ export function PersonaEditor({
   onOpenEmailRecovery,
   onOpenIaSwitcher,
 }: PersonaEditorProps) {
+  const isSiteSurface = activeSurface === 'site';
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-8 sm:py-8">
@@ -385,10 +388,14 @@ export function PersonaEditor({
 
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-900">
-                Credenciais desta IA, Padrão e CPF
+                {isSiteSurface
+                  ? 'Credenciais desta IA, Senha e CPF'
+                  : 'Credenciais desta IA, Padrão e CPF'}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                Apenas 1 IA por CPF oficial do Governo Federal, protegida por senha e padrão 3×3 (com digital quando disponível).
+                {isSiteSurface
+                  ? 'Apenas 1 IA por CPF oficial do Governo Federal, com senha obrigatória na Versão Site (sem necessidade de padrão 3×3).'
+                  : 'Apenas 1 IA por CPF oficial do Governo Federal, protegida por senha e padrão 3×3 (com digital quando disponível).'}
               </p>
 
               <div className="mt-3">
@@ -399,18 +406,20 @@ export function PersonaEditor({
                 />
               </div>
 
-              <div className="mt-3">
-                <UniquePatternPolicyBox
-                  accountLabel={
-                    userProfile
-                      ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
-                      : 'Sessão local'
-                  }
-                  lockConfig={lockConfig}
-                  compact
-                  onOpenDefaultPatternSettings={onOpenPatternSettings}
-                />
-              </div>
+              {!isSiteSurface && (
+                <div className="mt-3">
+                  <UniquePatternPolicyBox
+                    accountLabel={
+                      userProfile
+                        ? `${userProfile.aiName || userProfile.fullName} · ${userProfile.cpfMasked}`
+                        : 'Sessão local'
+                    }
+                    lockConfig={lockConfig}
+                    compact
+                    onOpenDefaultPatternSettings={onOpenPatternSettings}
+                  />
+                </div>
+              )}
 
               {userProfile ? (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1 tabular-nums">
@@ -438,7 +447,11 @@ export function PersonaEditor({
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
                   <KeyRound className="h-4 w-4" aria-hidden="true" />
-                  <span>Fazer novo padrão (Configurações Padrões)</span>
+                  <span>
+                    {isSiteSurface
+                      ? 'Gerenciar senha do Site (Configurações)'
+                      : 'Fazer novo padrão (Configurações Padrões)'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -446,7 +459,11 @@ export function PersonaEditor({
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
                   <Mail className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                  <span>Mudar senha e padrão via e-mail</span>
+                  <span>
+                    {isSiteSurface
+                      ? 'Mudar senha via Gmail, Telefone ou GitHub'
+                      : 'Mudar senha e padrão via e-mail'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -460,8 +477,17 @@ export function PersonaEditor({
                   onClick={onReconfigureLock}
                   className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
-                  <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                  <span>Redefinir padrão e digital no bloqueio</span>
+                  {isSiteSurface ? (
+                    <>
+                      <KeyRound className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                      <span>Definir senha de bloqueio do Site</span>
+                    </>
+                  ) : (
+                    <>
+                      <Fingerprint className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                      <span>Redefinir padrão e digital no bloqueio</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"

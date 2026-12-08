@@ -7,14 +7,205 @@ export type WorkspaceTab =
   | 'activities'
   | 'civic_culture'
   | 'business'
+  | 'urgency'
   | 'persona'
-  | 'settings';
+  | 'settings'
+  | 'legal';
+
+export type AppSurfaceMode = 'auto' | 'site' | 'mobile';
 
 export type SearchScale = 'maior' | 'menor';
 
 export type EntityIntent = 'oferta' | 'demanda' | 'utilidade';
 
 export type AccountType = 'pessoa' | 'empresario';
+
+export type SectorRecordType = 'demanda' | 'capacidade' | 'contato_direto';
+
+export interface SectorNetwork {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  name: string;
+  ramo: string;
+  setor: string;
+  description: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  policyMode: 'apenas_contato';
+  visibility: 'rede_setorial';
+  status: 'ativa' | 'arquivada';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SectorRecord {
+  id: string;
+  networkId: string;
+  authorId: string;
+  authorName: string;
+  entityName: string;
+  ramo: string;
+  setor: string;
+  recordType: SectorRecordType;
+  itemOrActivity: string;
+  isUrgent?: boolean;
+  contactPhone?: string;
+  contactChannel?: string;
+  websiteOrMap?: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  policyMode: 'apenas_contato';
+  visibility: 'rede_setorial';
+  status: 'ativo' | 'encerrado';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SectorDemandSummaryResponse {
+  summaryText: string;
+  stats: {
+    totalRecords: number;
+    demandas: number;
+    capacidades: number;
+    contatosDiretos: number;
+    urgentes: number;
+  };
+  generatedAt: string;
+}
+
+export type UrgentItemKind = 'servico' | 'produto';
+export type UrgentPriority = 'critica' | 'hoje' | '48h';
+export type UrgentStatus = 'em_aberto' | 'em_atendimento' | 'resolvido';
+export type UrgentSourceContext =
+  | 'manual'
+  | 'mapa_gps'
+  | 'rede_setorial'
+  | 'empresas'
+  | 'chat'
+  | 'rede_regional'
+  | 'orgaos_cultura'
+  | 'emergencia_tje';
+
+export type StructuredChatMode = 'padrao' | 'saude_seguranca' | 'emergencia_tje';
+export type HealthSecurityDomain = 'saude' | 'seguranca' | 'integrada';
+export type TriageSeverity = 'vermelho' | 'laranja' | 'amarelo' | 'verde';
+export type TjeAuthorizationScope = 'saude' | 'seguranca' | 'saude_e_seguranca';
+export type TjeAuthorizationStatus = 'autorizado' | 'revogado';
+
+export interface TjeAuthorization {
+  id: string;
+  ownerId: string;
+  tribunalCode: string;
+  processOrActNumber: string;
+  issuingAuthority: string;
+  scope: TjeAuthorizationScope;
+  validFrom: string;
+  validUntil: string;
+  status: TjeAuthorizationStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmergencyProtocolRecord {
+  id: string;
+  ownerId: string;
+  domain: HealthSecurityDomain;
+  severity: TriageSeverity;
+  title: string;
+  situation: string;
+  background?: string;
+  assessment?: string;
+  recommendation: string;
+  networkTarget: string;
+  tjeAuthId?: string;
+  tjeActSummary?: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  status: 'aberto' | 'encaminhado' | 'encerrado';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UrgentItem {
+  id: string;
+  ownerId: string;
+  kind: UrgentItemKind;
+  title: string;
+  priority: UrgentPriority;
+  status: UrgentStatus;
+  ramo?: string;
+  setor?: string;
+  details?: string;
+  contactInfo?: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  sourceContext?: UrgentSourceContext;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UrgencyModalPrefill {
+  kind?: UrgentItemKind;
+  title?: string;
+  priority?: UrgentPriority;
+  ramo?: string;
+  setor?: string;
+  details?: string;
+  contactInfo?: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  sourceContext?: UrgentSourceContext;
+}
+
+export const SECTOR_RAMOS_CATALOG: Array<{ ramo: string; setores: string[] }> = [
+  {
+    ramo: 'Saúde e Suprimentos',
+    setores: [
+      'Atendimento Médico e UPA',
+      'Regulação e Ambulância',
+      'Insumos Hospitalares',
+      'Farmácia e Manipulação',
+      'Equipamentos Médicos',
+    ],
+  },
+  {
+    ramo: 'Segurança e Defesa',
+    setores: [
+      'Segurança Pública e Policiamento',
+      'Corpo de Bombeiros e Resgate',
+      'Defesa Civil e Contingência',
+      'Segurança Patrimonial',
+      'Vigilância e Monitoramento',
+    ],
+  },
+  {
+    ramo: 'Logística e Transporte',
+    setores: ['Frota e Cargas', 'Táxi e Mobilidade', 'Armazenagem', 'Entregas Urbanas'],
+  },
+  {
+    ramo: 'Indústria e Manutenção',
+    setores: ['Peças e Componentes', 'Manutenção Elétrica', 'Embalagens', 'Metalurgia'],
+  },
+  {
+    ramo: 'Comércio e Abastecimento',
+    setores: ['Alimentos e Bebidas', 'Postos e Combustíveis', 'Material de Construção'],
+  },
+  {
+    ramo: 'Serviços Corporativos',
+    setores: ['Tecnologia e Redes', 'Contabilidade e Fiscal', 'Segurança Patrimonial'],
+  },
+  {
+    ramo: 'Agronegócio',
+    setores: ['Insumos Agrícolas', 'Maquinário', 'Cooperativas Rurais'],
+  },
+];
 
 export type NetworkSenderType = 'grupo_empresarial' | 'pessoa_proxima';
 
@@ -76,7 +267,7 @@ export interface UserPrivateDetails {
   githubVerifiedLinked?: boolean;
   patternHash?: string;
   patternSalt?: string;
-  digitalMethod?: 'webauthn' | 'pattern_only' | 'touch_hold';
+  digitalMethod?: 'webauthn' | 'pattern_only' | 'touch_hold' | 'password_only';
   credentialId?: string;
   cpfOrigin?: 'governo_federal_br';
 }

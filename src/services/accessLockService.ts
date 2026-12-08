@@ -3,12 +3,14 @@ import type { SavedIaSummary } from '../types';
 const LOCK_CONFIG_KEY_PREFIX = 'iai_magnos_access_lock_v1';
 const SAVED_IAS_KEY = 'iai_magnos_saved_ias_v1';
 
-export type DigitalMethod = 'webauthn' | 'pattern_only' | 'touch_hold';
+export type DigitalMethod = 'webauthn' | 'pattern_only' | 'touch_hold' | 'password_only';
 
 export interface AccessLockConfig {
   enabled: boolean;
   patternHash: string;
   patternSalt: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   digitalMethod: DigitalMethod;
   credentialId?: string;
   updatedAt: string;
@@ -55,6 +57,22 @@ export async function hashPattern(nodes: number[], salt: string): Promise<string
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export async function hashAccessSecret(secret: string, salt: string): Promise<string> {
+  const payload = `${salt}:${secret}`;
+  const encoded = new TextEncoder().encode(payload);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function verifySitePassword(
+  password: string,
+  config: Pick<AccessLockConfig, 'passwordHash' | 'passwordSalt'> | null | undefined
+): Promise<boolean> {
+  if (!password || !config?.passwordHash || !config?.passwordSalt) return false;
+  const candidate = await hashAccessSecret(password, config.passwordSalt);
+  return candidate === config.passwordHash;
+}
+
 export function loadAccessLockConfig(scopeKey?: string): AccessLockConfig | null {
   try {
     const raw = localStorage.getItem(getLockStorageKey(scopeKey));
@@ -67,12 +85,15 @@ export function loadAccessLockConfig(scopeKey?: string): AccessLockConfig | null
       typeof parsed.patternSalt === 'string' &&
       (parsed.digitalMethod === 'webauthn' ||
         parsed.digitalMethod === 'pattern_only' ||
-        parsed.digitalMethod === 'touch_hold')
+        parsed.digitalMethod === 'touch_hold' ||
+        parsed.digitalMethod === 'password_only')
     ) {
       return {
         enabled: parsed.enabled,
         patternHash: parsed.patternHash,
         patternSalt: parsed.patternSalt,
+        passwordHash: typeof parsed.passwordHash === 'string' ? parsed.passwordHash : undefined,
+        passwordSalt: typeof parsed.passwordSalt === 'string' ? parsed.passwordSalt : undefined,
         digitalMethod: parsed.digitalMethod,
         credentialId: typeof parsed.credentialId === 'string' ? parsed.credentialId : undefined,
         updatedAt:

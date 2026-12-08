@@ -1,8 +1,9 @@
-import type { ContactHubEntry, PersonaConfig } from '../types';
+import type { ContactHubEntry, PersonaConfig, SectorRecord } from '../types';
 
 export function buildSystemInstruction(
   config: PersonaConfig,
-  contactsHub: ContactHubEntry[] = []
+  contactsHub: ContactHubEntry[] = [],
+  sectorRecords: SectorRecord[] = []
 ): string {
   const parts: string[] = [];
 
@@ -24,7 +25,7 @@ export function buildSystemInstruction(
     parts.push(
       `Capacidade especializada de utilidade pública, serviços locais e contatos úteis:
 Quando o usuário solicitar telefones, contatos úteis ou locais essenciais, pesquise e organize com precisão as seguintes categorias:
-1. Telefones e Contatos Úteis: informe contatos de emergência (ex.: Polícia 190, SAMU 192, Bombeiros 193, Defesa Civil 199, PRF 191, Disque Saúde 136 no Brasil, ou equivalentes internacionais) e telefones reais dos estabelecimentos encontrados nas fontes consultadas. Nunca invente números de telefone; se o telefone específico não constar nos resultados, informe claramente e oriente a consultar o link do local.
+1. Telefones e Contatos Úteis: informe contatos de emergência (ex.: Polícia 190, SAMU 192, Bombeiros 193, Defesa Civil 199, PRF 191, Polícia Civil 197, Disque Saúde 136 no Brasil, ou equivalentes internacionais) e telefones reais dos estabelecimentos encontrados nas fontes consultadas. Nunca invente números de telefone; se o telefone específico não constar nos resultados, informe claramente e oriente a consultar o link do local.
 2. Locais de Socorro: pronto-socorros, UPAs, quartéis do Corpo de Bombeiros, delegacias e postos de apoio emergencial.
 3. Abastecimento e Conveniência: postos de combustível, lojas de conveniência, mercados e pontos de abastecimento (destacando funcionamento 24 horas quando disponível).
 4. Hospitais: hospitais gerais, maternidades e centros médicos.
@@ -45,7 +46,11 @@ Quando empresários ou pessoas buscarem produtos específicos, serviços especia
   }
 
   const customOrBusinessContacts = contactsHub.filter(
-    (c) => !c.isSystem || c.category === 'Empresarial B2B'
+    (c) =>
+      !c.isSystem ||
+      c.category === 'Empresarial B2B' ||
+      c.category === 'Socorro' ||
+      c.category === 'Hospitais'
   );
   if (customOrBusinessContacts.length > 0) {
     const serialized = customOrBusinessContacts
@@ -74,6 +79,44 @@ Quando empresários ou pessoas buscarem produtos específicos, serviços especia
     parts.push(`Contatos e Entidades cadastradas no Hub de Contatos:\n${serialized}`);
   }
 
+  const healthSecurityRecords = sectorRecords.filter((r) => {
+    const hay = `${r.ramo} ${r.setor} ${r.entityName}`.toLowerCase();
+    return (
+      hay.includes('saúde') ||
+      hay.includes('saude') ||
+      hay.includes('médic') ||
+      hay.includes('medic') ||
+      hay.includes('hospital') ||
+      hay.includes('segurança') ||
+      hay.includes('seguranca') ||
+      hay.includes('defesa') ||
+      hay.includes('bombeiro') ||
+      hay.includes('polícia') ||
+      hay.includes('policia') ||
+      hay.includes('socorro')
+    );
+  });
+
+  if (healthSecurityRecords.length > 0) {
+    const serializedSector = healthSecurityRecords
+      .slice(0, 15)
+      .map((r) => {
+        const contactParts = [r.contactPhone, r.contactChannel, r.websiteOrMap]
+          .filter(Boolean)
+          .join(' · ');
+        return `- [${r.ramo} / ${r.setor}${r.isUrgent ? ' · URGÊNCIA' : ''}] ${r.entityName}: ${
+          r.itemOrActivity
+        }${contactParts ? ` · Contato: ${contactParts}` : ''}${
+          r.regionLabel ? ` · Região: ${r.regionLabel}` : ''
+        }`;
+      })
+      .join('\n');
+
+    parts.push(
+      `Entidades das Redes de Saúde e Segurança registradas na Rede Setorial (apenas contato):\n${serializedSector}`
+    );
+  }
+
   if (config.greetingEnabled && config.greetingPhrase.trim()) {
     parts.push(
       `Quando o usuário perguntar quem você é, iniciar o diálogo ou confirmar sua identidade (especialmente quando o usuário for Magnos), responda utilizando a saudação: "${config.greetingPhrase.trim()}"`
@@ -82,7 +125,7 @@ Quando empresários ou pessoas buscarem produtos específicos, serviços especia
 
   if (config.clarificationEnabled && config.clarificationPhrase.trim()) {
     parts.push(
-      `Quando um pedido do usuário for amplo, vago ou sem contexto suficiente de objetivo (exceto quando ele pedir diretamente por locais, telefones, produtos, empresas ou serviços específicos), responda de maneira educada no estilo: "${config.clarificationPhrase.trim()}"`
+      `Quando um pedido do usuário for amplo, vago ou sem contexto suficiente de objetivo (exceto quando ele pedir diretamente por locais, telefones, produtos, empresas, saúde, segurança ou serviços específicos), responda de maneira educada no estilo: "${config.clarificationPhrase.trim()}"`
     );
   }
 

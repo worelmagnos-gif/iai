@@ -89,6 +89,64 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidUrgentItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'kind', 'title', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'kind', 'title', 'priority', 'status', 'ramo', 'setor', 'details', 'contactInfo', 'regionLabel', 'latitude', 'longitude', 'sourceContext', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.kind is string && data.kind in ['servico', 'produto']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.priority is string && data.priority in ['critica', 'hoje', '48h']
+        && data.status is string && data.status in ['em_aberto', 'em_atendimento', 'resolvido']
+        && (!('ramo' in data) || (data.ramo is string && data.ramo.size() <= 60))
+        && (!('setor' in data) || (data.setor is string && data.setor.size() <= 60))
+        && (!('details' in data) || (data.details is string && data.details.size() <= 800))
+        && (!('contactInfo' in data) || (data.contactInfo is string && data.contactInfo.size() <= 140))
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && (!('sourceContext' in data) || (data.sourceContext is string && data.sourceContext in ['manual', 'mapa_gps', 'rede_setorial', 'empresas', 'chat', 'rede_regional', 'orgaos_cultura', 'emergencia_tje']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTjeAuthorization(data, userId) {
+      return data.keys().hasAll(['ownerId', 'tribunalCode', 'processOrActNumber', 'issuingAuthority', 'scope', 'validFrom', 'validUntil', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'tribunalCode', 'processOrActNumber', 'issuingAuthority', 'scope', 'validFrom', 'validUntil', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.tribunalCode is string && data.tribunalCode.size() >= 2 && data.tribunalCode.size() <= 30
+        && data.processOrActNumber is string && data.processOrActNumber.size() >= 3 && data.processOrActNumber.size() <= 80
+        && data.issuingAuthority is string && data.issuingAuthority.size() >= 3 && data.issuingAuthority.size() <= 140
+        && data.scope is string && data.scope in ['saude', 'seguranca', 'saude_e_seguranca']
+        && data.validFrom is string && data.validFrom.size() >= 4 && data.validFrom.size() <= 40
+        && data.validUntil is string && data.validUntil.size() >= 4 && data.validUntil.size() <= 40
+        && data.status is string && data.status in ['autorizado', 'revogado']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyProtocolRecord(data, userId) {
+      return data.keys().hasAll(['ownerId', 'domain', 'severity', 'title', 'situation', 'recommendation', 'networkTarget', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'domain', 'severity', 'title', 'situation', 'background', 'assessment', 'recommendation', 'networkTarget', 'tjeAuthId', 'tjeActSummary', 'regionLabel', 'latitude', 'longitude', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.domain is string && data.domain in ['saude', 'seguranca', 'integrada']
+        && data.severity is string && data.severity in ['vermelho', 'laranja', 'amarelo', 'verde']
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.situation is string && data.situation.size() >= 3 && data.situation.size() <= 600
+        && (!('background' in data) || (data.background is string && data.background.size() <= 500))
+        && (!('assessment' in data) || (data.assessment is string && data.assessment.size() <= 500))
+        && data.recommendation is string && data.recommendation.size() >= 3 && data.recommendation.size() <= 600
+        && data.networkTarget is string && data.networkTarget.size() >= 2 && data.networkTarget.size() <= 100
+        && (!('tjeAuthId' in data) || isValidId(data.tjeAuthId))
+        && (!('tjeActSummary' in data) || (data.tjeActSummary is string && data.tjeActSummary.size() <= 160))
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.status is string && data.status in ['aberto', 'encaminhado', 'encerrado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidConversationRecord(data, userId) {
       return data.keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'title', 'lastInteractionId', 'createdAt', 'updatedAt'])
@@ -142,6 +200,50 @@ service cloud.firestore {
         && (!('contactHint' in data) || (data.contactHint is string && data.contactHint.size() <= 80))
         && data.visibility is string && data.visibility == 'rede_regional'
         && data.createdAt is timestamp;
+    }
+
+    function isValidSectorNetwork(data) {
+      return data.keys().hasAll(['ownerId', 'ownerName', 'name', 'ramo', 'setor', 'description', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerName', 'name', 'ramo', 'setor', 'description', 'regionLabel', 'latitude', 'longitude', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 100
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 120
+        && data.ramo is string && data.ramo.size() >= 2 && data.ramo.size() <= 60
+        && data.setor is string && data.setor.size() >= 2 && data.setor.size() <= 60
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 500
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.policyMode is string && data.policyMode == 'apenas_contato'
+        && data.visibility is string && data.visibility == 'rede_setorial'
+        && data.status is string && data.status in ['ativa', 'arquivada']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSectorRecord(data) {
+      return data.keys().hasAll(['networkId', 'authorId', 'authorName', 'entityName', 'ramo', 'setor', 'recordType', 'itemOrActivity', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['networkId', 'authorId', 'authorName', 'entityName', 'ramo', 'setor', 'recordType', 'itemOrActivity', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.networkId is string && isValidId(data.networkId)
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 140
+        && data.ramo is string && data.ramo.size() >= 2 && data.ramo.size() <= 60
+        && data.setor is string && data.setor.size() >= 2 && data.setor.size() <= 60
+        && data.recordType is string && data.recordType in ['demanda', 'capacidade', 'contato_direto']
+        && data.itemOrActivity is string && data.itemOrActivity.size() >= 3 && data.itemOrActivity.size() <= 600
+        && (!('isUrgent' in data) || data.isUrgent is bool)
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('contactChannel' in data) || (data.contactChannel is string && data.contactChannel.size() <= 120))
+        && (!('websiteOrMap' in data) || (data.websiteOrMap is string && data.websiteOrMap.size() <= 300 && data.websiteOrMap.matches('^https://.*')))
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.policyMode is string && data.policyMode == 'apenas_contato'
+        && data.visibility is string && data.visibility == 'rede_setorial'
+        && data.status is string && data.status in ['ativo', 'encerrado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     match /cpf_registry/{cpfHash} {
@@ -204,6 +306,73 @@ service cloud.firestore {
           && isValidContactEntry(incoming(), userId)
           && incoming().createdAt == request.time;
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(contactId);
+      }
+
+      match /urgent_items/{itemId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidUrgentItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidUrgentItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'title', 'kind', 'ramo', 'setor', 'details', 'contactInfo', 'regionLabel', 'latitude', 'longitude', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+      }
+
+      match /tje_authorizations/{authId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(authId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(authId)
+          && isValidTjeAuthorization(incoming(), userId)
+          && incoming().status == 'autorizado'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(authId)
+          && isValidTjeAuthorization(incoming(), userId)
+          && existing().status == 'autorizado'
+          && incoming().ownerId == existing().ownerId
+          && incoming().tribunalCode == existing().tribunalCode
+          && incoming().processOrActNumber == existing().processOrActNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'validUntil', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(authId);
+      }
+
+      match /emergency_protocols/{protocolId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(protocolId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(protocolId)
+          && isValidEmergencyProtocolRecord(incoming(), userId)
+          && incoming().status == 'aberto'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (!('tjeAuthId' in incoming()) || exists(/databases/$(database)/documents/users/$(userId)/tje_authorizations/$(incoming().tjeAuthId)));
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(protocolId)
+          && isValidEmergencyProtocolRecord(incoming(), userId)
+          && existing().status != 'encerrado'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recommendation', 'networkTarget', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(protocolId);
       }
 
       match /conversations/{conversationId} {
@@ -291,6 +460,73 @@ service cloud.firestore {
           && isValidId(replyId)
           && resource.data.authorId == request.auth.uid;
       }
+    }
+
+    match /sector_networks/{networkId} {
+      allow get: if isSignedIn()
+        && isValidId(networkId)
+        && (resource.data.visibility == 'rede_setorial' || resource.data.ownerId == request.auth.uid);
+      allow list: if isSignedIn()
+        && ((resource.data.visibility == 'rede_setorial' && resource.data.status == 'ativa')
+            || resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(networkId)
+        && isValidSectorNetwork(incoming())
+        && incoming().status == 'ativa'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(networkId)
+        && isValidSectorNetwork(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'ativa'
+        && incoming().ownerId == existing().ownerId
+        && incoming().policyMode == existing().policyMode
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'arquivada' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (incoming().status == 'ativa' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'regionLabel', 'latitude', 'longitude', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(networkId)
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /sector_records/{recordId} {
+      allow get: if isSignedIn()
+        && isValidId(recordId)
+        && (resource.data.visibility == 'rede_setorial' || resource.data.authorId == request.auth.uid);
+      allow list: if isSignedIn()
+        && ((resource.data.visibility == 'rede_setorial' && resource.data.status == 'ativo')
+            || resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(recordId)
+        && isValidSectorRecord(incoming())
+        && incoming().status == 'ativo'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/sector_networks/$(incoming().networkId))
+        && get(/databases/$(database)/documents/sector_networks/$(incoming().networkId)).data.status == 'ativa';
+      allow update: if isSignedIn()
+        && isValidId(recordId)
+        && isValidSectorRecord(incoming())
+        && existing().authorId == request.auth.uid
+        && existing().status == 'ativo'
+        && incoming().networkId == existing().networkId
+        && incoming().authorId == existing().authorId
+        && incoming().policyMode == existing().policyMode
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['entityName', 'recordType', 'itemOrActivity', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(recordId)
+        && resource.data.authorId == request.auth.uid;
     }
   }
 }
