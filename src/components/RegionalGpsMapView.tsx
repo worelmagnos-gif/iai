@@ -34,6 +34,7 @@ import {
   Landmark,
   Layers,
   Map as MapIcon,
+  MessageCircle,
   MessageSquare,
   Navigation,
   Palette,
@@ -63,6 +64,7 @@ import { formatDemandRemaining, isDemandExpired } from '../services/sectorNetwor
 import type {
   AtlasAccessNode,
   AtlasNodeKind,
+  CommunicationComposerPrefill,
   ContactHubEntry,
   NetworkPost,
   SectorNetwork,
@@ -71,6 +73,7 @@ import type {
   UrgentItem,
   UserCoordinates,
 } from '../types';
+import { buildWhatsappUrl, extractWhatsappFromText } from '../utils/whatsapp';
 
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 const ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
@@ -171,6 +174,7 @@ interface RegionalGpsMapViewProps {
     longitude: number;
     notes: string;
   }) => Promise<void>;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 const NEARBY_CATEGORIES: Array<{
@@ -719,6 +723,7 @@ function RegionalGpsInner({
   onOpenAtlasWorkspace,
   onAskAtlas,
   onPublishPlaceToAtlas,
+  onOpenCommunicationArea,
 }: RegionalGpsMapViewProps) {
   const isMobileSurface = activeSurface === 'mobile';
   const [sitePanelCollapsed, setSitePanelCollapsed] = useState(false);
@@ -2629,6 +2634,23 @@ function RegionalGpsInner({
                         <Phone className="h-3 w-3" aria-hidden="true" />
                         <span>Ligar {place.phone}</span>
                       </a>
+                      {(() => {
+                        const waUrl = buildWhatsappUrl(
+                          place.phone,
+                          `Olá ${place.name}! Encontrei este local no Mapa GPS do IAI Magnos.`
+                        );
+                        return waUrl ? (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                          >
+                            <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                            <span>WhatsApp</span>
+                          </a>
+                        ) : null;
+                      })()}
                       <button
                         type="button"
                         onClick={() => handleCopyPlacePhone(place.id, place.phone!)}
@@ -2744,6 +2766,26 @@ function RegionalGpsInner({
                     >
                       <Compass className="h-3 w-3" aria-hidden="true" />
                       <span>{atlasSavedIds[place.id] ? 'Na Rede Atlas' : 'Rede Atlas'}</span>
+                    </button>
+                  )}
+
+                  {onOpenCommunicationArea && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenCommunicationArea({
+                          area: 'mapa',
+                          subject: place.name,
+                          message: `${place.address}${place.todayHours ? ` (${place.todayHours})` : ''}.`,
+                          regionLabel: detectedRegionLabel || referenceRegion || undefined,
+                          whatsappPhone: place.phone,
+                          referenceTab: 'Mapa GPS',
+                        })
+                      }
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                      <span>Comunicar</span>
                     </button>
                   )}
 
@@ -3144,6 +3186,40 @@ function RegionalGpsInner({
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     )}
+                    {(() => {
+                      const waUrl = buildWhatsappUrl(
+                        selectedPlace.phone,
+                        `Olá ${selectedPlace.name}! Encontrei no Mapa GPS do IAI Magnos.`
+                      );
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                        >
+                          WhatsApp
+                        </a>
+                      ) : null;
+                    })()}
+                    {onOpenCommunicationArea && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenCommunicationArea({
+                            area: 'mapa',
+                            subject: selectedPlace.name,
+                            message: selectedPlace.address,
+                            regionLabel: detectedRegionLabel || referenceRegion || undefined,
+                            whatsappPhone: selectedPlace.phone,
+                            referenceTab: 'Mapa GPS',
+                          })
+                        }
+                        className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Comunicar
+                      </button>
+                    )}
                   </div>
                 </div>
               </InfoWindow>
@@ -3211,6 +3287,41 @@ function RegionalGpsInner({
                         className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
                       >
                         Abrir Rede
+                      </button>
+                    )}
+                    {(() => {
+                      const waUrl = buildWhatsappUrl(
+                        extractWhatsappFromText(selectedNetworkPost.contactChannel),
+                        `Olá ${selectedNetworkPost.groupName || selectedNetworkPost.authorName}! Vi "${selectedNetworkPost.title}" no Mapa GPS do IAI Magnos.`
+                      );
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                        >
+                          WhatsApp
+                        </a>
+                      ) : null;
+                    })()}
+                    {onOpenCommunicationArea && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenCommunicationArea({
+                            area: 'rede',
+                            subject: selectedNetworkPost.title,
+                            message: selectedNetworkPost.description,
+                            regionLabel: selectedNetworkPost.regionLabel || referenceRegion || undefined,
+                            whatsappPhone:
+                              extractWhatsappFromText(selectedNetworkPost.contactChannel) || undefined,
+                            referenceTab: 'Mapa GPS',
+                          })
+                        }
+                        className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Comunicar
                       </button>
                     )}
                   </div>
@@ -3312,6 +3423,44 @@ function RegionalGpsInner({
                         className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
                       >
                         Empresas
+                      </button>
+                    )}
+                    {(() => {
+                      const waUrl = buildWhatsappUrl(
+                        selectedSectorRecord.contactPhone ||
+                          extractWhatsappFromText(selectedSectorRecord.contactChannel),
+                        `Olá ${selectedSectorRecord.entityName}! Vi seu registro (${selectedSectorRecord.setor}) no Mapa do IAI Magnos.`
+                      );
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                        >
+                          WhatsApp
+                        </a>
+                      ) : null;
+                    })()}
+                    {onOpenCommunicationArea && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenCommunicationArea({
+                            area: 'empresa',
+                            subject: `${selectedSectorRecord.entityName} (${selectedSectorRecord.setor})`,
+                            message: selectedSectorRecord.itemOrActivity,
+                            regionLabel: selectedSectorRecord.regionLabel || referenceRegion || undefined,
+                            whatsappPhone:
+                              selectedSectorRecord.contactPhone ||
+                              extractWhatsappFromText(selectedSectorRecord.contactChannel) ||
+                              undefined,
+                            referenceTab: 'Mapa GPS',
+                          })
+                        }
+                        className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Comunicar
                       </button>
                     )}
                   </div>

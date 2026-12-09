@@ -12,6 +12,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageCircle,
   MessageSquare,
   Monitor,
   Plus,
@@ -49,6 +50,7 @@ interface MobileAppShellProps {
 const TAB_TITLES: Record<WorkspaceTab, string> = {
   chat: 'Conversa IAI',
   atlas: 'IAI Atlas · Maps',
+  communicate: 'Comunicar & WhatsApp',
   network: 'Rede Regional',
   gps: 'Mapa GPS 20 km',
   activities: 'Atividades',
@@ -81,6 +83,7 @@ export function MobileAppShell({
 
   const isMenuModuleActive =
     activeTab === 'atlas' ||
+    activeTab === 'communicate' ||
     activeTab === 'business' ||
     activeTab === 'activities' ||
     activeTab === 'civic_culture' ||
@@ -310,6 +313,7 @@ export function MobileAppShell({
                 <div className="px-1 text-xs font-semibold text-slate-500">Módulos do App</div>
                 {(
                   [
+                    { id: 'communicate', label: 'Comunicar por Área & WhatsApp', icon: MessageCircle },
                     { id: 'atlas', label: 'IAI Atlas · Rede Google Maps', icon: Compass },
                     { id: 'business', label: 'Empresas e Rede Setorial', icon: Briefcase },
                     { id: 'activities', label: 'Atividades Inclusivas e Voz', icon: Accessibility },

@@ -3,6 +3,7 @@ export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
 export type WorkspaceTab =
   | 'chat'
   | 'atlas'
+  | 'communicate'
   | 'network'
   | 'gps'
   | 'activities'
@@ -12,6 +13,55 @@ export type WorkspaceTab =
   | 'persona'
   | 'settings'
   | 'legal';
+
+export type CommunicationArea =
+  | 'empresa'
+  | 'rede'
+  | 'mapa'
+  | 'atividades'
+  | 'orgaos'
+  | 'cultura';
+
+export type CommunicationSenderRole = 'cliente' | 'empresa' | 'rede' | 'instituicao';
+
+export interface CommunicationMessage {
+  id: string;
+  authorId: string;
+  authorName: string;
+  senderRole: CommunicationSenderRole;
+  area: CommunicationArea;
+  subject: string;
+  message: string;
+  whatsappPhone?: string;
+  allowPeerWhatsapp: boolean;
+  regionLabel?: string;
+  referenceTab?: string;
+  visibility: 'comunidade_iai';
+  status: 'ativo' | 'encerrado';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommunicationReply {
+  id: string;
+  messageId: string;
+  authorId: string;
+  authorName: string;
+  senderRole: CommunicationSenderRole;
+  replyText: string;
+  whatsappPhone?: string;
+  visibility: 'comunidade_iai';
+  createdAt: string;
+}
+
+export interface CommunicationComposerPrefill {
+  area?: CommunicationArea;
+  subject?: string;
+  message?: string;
+  regionLabel?: string;
+  whatsappPhone?: string;
+  referenceTab?: string;
+}
 
 export type AppSurfaceMode = 'auto' | 'site' | 'mobile';
 
@@ -398,6 +448,19 @@ export interface Conversation {
   updatedAt: string;
   lastInteractionId?: string;
   messages: ChatMessage[];
+}
+
+export type QueuedQuestionStatus = 'pendente' | 'respondendo' | 'respondida' | 'erro';
+
+export interface QueuedAiQuestion {
+  id: string;
+  conversationId: string;
+  question: string;
+  status: QueuedQuestionStatus;
+  answerPreview?: string;
+  error?: string;
+  createdAt: string;
+  answeredAt?: string;
 }
 
 export const DEFAULT_SYSTEM_CONTACTS: ContactHubEntry[] = [

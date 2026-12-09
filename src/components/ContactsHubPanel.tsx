@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  MessageCircle,
   MessageSquare,
   Phone,
   Plus,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ContactHubEntry, EntityIntent, SearchScale } from '../types';
+import { buildWhatsappUrl } from '../utils/whatsapp';
 
 interface ContactsHubPanelProps {
   contacts: ContactHubEntry[];
@@ -380,6 +382,23 @@ export function ContactsHubPanel({
                         <Copy className="h-3 w-3" aria-hidden="true" />
                       )}
                     </button>
+                    {(() => {
+                      const waUrl = buildWhatsappUrl(
+                        entry.phone,
+                        `Olá ${entry.name}! Encontrei seu contato no Hub do IAI Magnos.`
+                      );
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                          <span>WhatsApp</span>
+                        </a>
+                      ) : null;
+                    })()}
                   </>
                 )}
 

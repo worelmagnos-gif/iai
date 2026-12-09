@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Landmark,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Palette,
   Plus,
@@ -18,7 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { ContactHubEntry, GroundingLink, UserCoordinates } from '../types';
+import type {
+  CommunicationComposerPrefill,
+  ContactHubEntry,
+  GroundingLink,
+  UserCoordinates,
+} from '../types';
+import { buildWhatsappUrl, extractWhatsappFromText } from '../utils/whatsapp';
 import type { NetworkComposerPrefill } from './NetworkFeedView';
 
 type ActivityKind = 'orgao_publico' | 'cultural';
@@ -71,6 +78,7 @@ interface PublicCulturalActivitiesViewProps {
   onOpenGpsSearch?: (query: string, categoryId: 'civic' | 'cultural') => void;
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onLaunchToNetwork: (prefill: NetworkComposerPrefill) => void;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 const DAILY_EVENT_TIPS: DailyEventTip[] = [
@@ -500,6 +508,7 @@ export function PublicCulturalActivitiesView({
   onOpenGpsSearch,
   onAddContact,
   onLaunchToNetwork,
+  onOpenCommunicationArea,
 }: PublicCulturalActivitiesViewProps) {
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => getLocalDateIso(today), [today]);
@@ -811,6 +820,22 @@ export function PublicCulturalActivitiesView({
               <MapPin className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
               <span>Abrir no GPS 20 km</span>
             </button>
+            {onOpenCommunicationArea && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCommunicationArea({
+                    area: filterTab === 'cultural' ? 'cultura' : 'orgaos',
+                    regionLabel: effectiveRegionLabel,
+                    referenceTab: 'Órgãos & Cultura',
+                  })
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span>Comunicar & WhatsApp</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowComposer((prev) => !prev)}
@@ -1411,6 +1436,45 @@ export function PublicCulturalActivitiesView({
                         {hubSavedFeedbackId === item.id ? 'Salvo no Hub' : 'Salvar no Hub'}
                       </span>
                     </button>
+
+                    {onOpenCommunicationArea && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenCommunicationArea({
+                            area: isCivic ? 'orgaos' : 'cultura',
+                            subject: `${item.title} (${item.organOrVenue})`,
+                            message: `${item.description} (${item.schedule})`,
+                            regionLabel: regionInput.trim() || item.regionScope,
+                            whatsappPhone: extractWhatsappFromText(item.contactHint) || undefined,
+                            referenceTab: isCivic ? 'Órgãos Públicos' : 'Cultura',
+                          })
+                        }
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{isCivic ? 'Falar com Órgão' : 'Falar sobre Cultura'}</span>
+                      </button>
+                    )}
+
+                    {(() => {
+                      const extracted = extractWhatsappFromText(item.contactHint);
+                      const waUrl = buildWhatsappUrl(
+                        extracted,
+                        `Olá! Gostaria de informações sobre "${item.title}" (${item.organOrVenue}).`
+                      );
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>WhatsApp</span>
+                        </a>
+                      ) : null;
+                    })()}
 
                     <button
                       type="button"

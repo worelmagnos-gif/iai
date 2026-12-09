@@ -6,6 +6,7 @@ import {
   Ear,
   Eye,
   Hand,
+  MessageCircle,
   Mic,
   Pause,
   Play,
@@ -18,12 +19,14 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { CommunicationComposerPrefill } from '../types';
 
 type DisabilityProfileId = 'fisica' | 'auditiva' | 'visual' | 'atencao';
 type TextScale = 'normal' | 'grande' | 'extra';
 
 interface ActivitiesViewProps {
   onLaunchActivityInChat: (prompt: string) => void;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 interface BrowserSpeechRecognitionEvent {
@@ -268,7 +271,10 @@ function buildShapeBoard(target: ShapeKind): ShapeKind[] {
   return pool;
 }
 
-export function ActivitiesView({ onLaunchActivityInChat }: ActivitiesViewProps) {
+export function ActivitiesView({
+  onLaunchActivityInChat,
+  onOpenCommunicationArea,
+}: ActivitiesViewProps) {
   const [activeProfile, setActiveProfile] = useState<DisabilityProfileId>('fisica');
   const [textScale, setTextScale] = useState<TextScale>('normal');
   const [highContrast, setHighContrast] = useState(false);
@@ -788,6 +794,30 @@ export function ActivitiesView({ onLaunchActivityInChat }: ActivitiesViewProps) 
               <Accessibility className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{reducedMotion ? 'Movimento reduzido' : 'Reduzir movimento'}</span>
             </button>
+
+            {onOpenCommunicationArea && (
+              <button
+                type="button"
+                onClick={() => {
+                  const currentTab =
+                    PROFILE_TABS.find((t) => t.id === activeProfile) ?? PROFILE_TABS[0];
+                  onOpenCommunicationArea({
+                    area: 'atividades',
+                    subject: `Atividade · ${currentTab.label}`,
+                    message: `Gostaria de conversar ou tirar dúvidas na área de ${currentTab.label} (${currentTab.subtitle}).`,
+                    referenceTab: 'Atividades',
+                  });
+                }}
+                className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold whitespace-nowrap ${
+                  highContrast
+                    ? 'border-emerald-300 bg-emerald-900 text-emerald-100'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Comunicar & WhatsApp</span>
+              </button>
+            )}
           </div>
         </div>
 

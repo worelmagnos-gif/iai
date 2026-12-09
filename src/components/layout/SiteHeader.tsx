@@ -34,6 +34,7 @@ interface SiteHeaderProps {
 const PRIMARY_SITE_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'chat', label: 'Conversa' },
   { id: 'atlas', label: 'IAI Atlas' },
+  { id: 'communicate', label: 'Comunicar' },
   { id: 'network', label: 'Rede' },
   { id: 'gps', label: 'Mapa GPS' },
   { id: 'business', label: 'Empresas' },
@@ -107,7 +108,7 @@ export function SiteHeader({
       </div>
 
       {/* Zona 2: Links principais de navegação do Site */}
-      <nav className="flex items-center gap-5 overflow-visible" aria-label="Navegação do site">
+      <nav className="flex items-center gap-4 xl:gap-5 overflow-visible" aria-label="Navegação do site">
         {PRIMARY_SITE_TABS.map((tab) => {
           const isActive = activeTab === tab.id;
           const isUrgencyTab = tab.id === 'urgency';

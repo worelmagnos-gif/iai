@@ -927,6 +927,139 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CommunicationMessage": {
+      "title": "CommunicationMessage",
+      "description": "Direct client-to-area and peer-to-peer communication thread across Empresa, Rede, Mapa, Atividades, Órgãos, and Cultura with opt-in WhatsApp contact.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["cliente", "empresa", "rede", "instituicao"]
+        },
+        "area": {
+          "type": "string",
+          "enum": ["empresa", "rede", "mapa", "atividades", "orgaos", "cultura"]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1000
+        },
+        "whatsappPhone": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^\\+?[0-9()\\s\\-]{10,25}$"
+        },
+        "allowPeerWhatsapp": {
+          "type": "boolean"
+        },
+        "regionLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "referenceTab": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["comunidade_iai"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "encerrado"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "senderRole",
+        "area",
+        "subject",
+        "message",
+        "allowPeerWhatsapp",
+        "visibility",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunicationReply": {
+      "title": "CommunicationReply",
+      "description": "Reply within a community communication thread with optional opt-in WhatsApp contact.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["cliente", "empresa", "rede", "instituicao"]
+        },
+        "replyText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "whatsappPhone": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^\\+?[0-9()\\s\\-]{10,25}$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["comunidade_iai"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "authorId",
+        "authorName",
+        "senderRole",
+        "replyText",
+        "visibility",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -985,6 +1118,14 @@
     "/atlas_map_nodes/{nodeId}": {
       "schema": { "$ref": "#/entities/AtlasAccessNode" },
       "description": "Shared Google Maps access network nodes articulated with IAI Atlas."
+    },
+    "/communication_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunicationMessage" },
+      "description": "Multi-area client communication threads for Empresa, Rede, Mapa, Atividades, Órgãos, and Cultura with WhatsApp contact support."
+    },
+    "/communication_messages/{messageId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/CommunicationReply" },
+      "description": "Replies in a multi-area communication thread enabling participant and WhatsApp conversation."
     }
   }
 }

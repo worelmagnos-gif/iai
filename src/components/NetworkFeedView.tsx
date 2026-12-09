@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Lock,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Phone,
   Plus,
@@ -43,6 +44,7 @@ import {
   DEMAND_DURATION_MAX_HOURS,
   DEMAND_DURATION_MIN_HOURS,
   DEMAND_DURATION_PRESETS,
+  type CommunicationComposerPrefill,
   type ContactHubEntry,
   type NetworkPost,
   type NetworkPostKind,
@@ -51,6 +53,7 @@ import {
   type UserCoordinates,
   type UserProfile,
 } from '../types';
+import { buildWhatsappUrl, extractWhatsappFromText } from '../utils/whatsapp';
 import type { AuthModalMode } from './AuthModal';
 
 export interface NetworkComposerPrefill {
@@ -83,6 +86,7 @@ interface NetworkFeedViewProps {
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onAskInChat: (prompt: string) => void;
   onOpenOnGpsMap: (post: NetworkPost) => void;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 const NETWORK_CATEGORIES = [
@@ -308,6 +312,7 @@ export function NetworkFeedView({
   onAddContact,
   onAskInChat,
   onOpenOnGpsMap,
+  onOpenCommunicationArea,
 }: NetworkFeedViewProps) {
   const defaultSenderType: NetworkSenderType =
     userProfile?.accountType === 'empresario' ? 'grupo_empresarial' : 'pessoa_proxima';
@@ -345,6 +350,7 @@ export function NetworkFeedView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [renewHoursById, setRenewHoursById] = useState<Record<string, number>>({});
   const [renewingPostId, setRenewingPostId] = useState<string | null>(null);
+  const [removingPostId, setRemovingPostId] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -464,6 +470,20 @@ export function NetworkFeedView({
     }
   };
 
+  const handleRemoveDemandPost = async (postId: string) => {
+    setRemovingPostId(postId);
+    setPublishError(null);
+    try {
+      await deleteNetworkPost(postId);
+    } catch (err) {
+      setPublishError(
+        err instanceof Error ? err.message : 'Não foi possível remover a demanda da rede.'
+      );
+    } finally {
+      setRemovingPostId(null);
+    }
+  };
+
   const handlePublish = async (e: FormEvent) => {
     e.preventDefault();
     if (!authUser) {
@@ -568,6 +588,23 @@ export function NetworkFeedView({
                   : 'Ativar GPS 20 km'}
               </span>
             </button>
+
+            {onOpenCommunicationArea && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCommunicationArea({
+                    area: 'rede',
+                    regionLabel: referenceRegion || undefined,
+                    referenceTab: 'Rede',
+                  })
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span>Comunicar & WhatsApp</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1226,6 +1263,24 @@ export function NetworkFeedView({
                             <Phone className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
                             <span>{post.contactChannel}</span>
                           </a>
+                          {(() => {
+                            const extracted = extractWhatsappFromText(post.contactChannel);
+                            const waUrl = buildWhatsappUrl(
+                              extracted,
+                              `Olá ${post.groupName || post.authorName}! Vi sua publicação "${post.title}" na Rede Regional do IAI Magnos.`
+                            );
+                            return waUrl ? (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>WhatsApp</span>
+                              </a>
+                            ) : null;
+                          })()}
                           <button
                             type="button"
                             onClick={() => void handleCopyContact(post.id, post.contactChannel!)}
@@ -1239,6 +1294,26 @@ export function NetworkFeedView({
                             )}
                           </button>
                         </>
+                      )}
+
+                      {onOpenCommunicationArea && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenCommunicationArea({
+                              area: 'rede',
+                              subject: post.title,
+                              message: post.description,
+                              regionLabel: post.regionLabel || referenceRegion || undefined,
+                              whatsappPhone: extractWhatsappFromText(post.contactChannel) || undefined,
+                              referenceTab: 'Rede',
+                            })
+                          }
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Comunicar</span>
+                        </button>
                       )}
 
                       {post.externalLink && (
@@ -1334,6 +1409,17 @@ export function NetworkFeedView({
                                 />
                                 <span>Renovar</span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={removingPostId === post.id}
+                                onClick={() => void handleRemoveDemandPost(post.id)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {removingPostId === post.id ? 'Removendo...' : 'Remover demanda'}
+                                </span>
+                              </button>
                             </>
                           )}
                           {post.status === 'ativo' && (
@@ -1345,14 +1431,16 @@ export function NetworkFeedView({
                               Encerrar
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void deleteNetworkPost(post.id)}
-                            aria-label={`Excluir ${post.title}`}
-                            className="inline-flex min-h-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-red-600 hover:bg-red-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                          {!(post.status === 'ativo' && (post.postKind === 'demanda' || post.expiresAt)) && (
+                            <button
+                              type="button"
+                              onClick={() => void deleteNetworkPost(post.id)}
+                              aria-label={`Excluir ${post.title}`}
+                              className="inline-flex min-h-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

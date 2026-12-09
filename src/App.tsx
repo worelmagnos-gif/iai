@@ -8,6 +8,7 @@ import { AtlasMapsNetworkPanel } from './components/AtlasMapsNetworkPanel';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { CommunicationHubView } from './components/CommunicationHubView';
 import { ContactsHubPanel } from './components/ContactsHubPanel';
 import { LegalDocsView, type LegalDocTab } from './components/LegalDocsView';
 import { MobileAppShell } from './components/layout/MobileAppShell';
@@ -43,6 +44,16 @@ import {
   subscribeAtlasAccessNodes,
   type PublishAtlasNodeInput,
 } from './services/atlasNetworkService';
+import {
+  closeCommunicationMessageRemote,
+  deleteCommunicationMessageRemote,
+  loadLocalCommunicationMessages,
+  loadLocalCommunicationReplies,
+  publishCommunicationMessageRemote,
+  saveLocalCommunicationMessages,
+  saveLocalCommunicationReplies,
+  subscribeCommunicationMessages,
+} from './services/communicationService';
 import {
   ensureConversationExists,
   removeConversationRecord,
@@ -96,12 +107,18 @@ import { DEFAULT_PERSONA_CONFIG, DEFAULT_SYSTEM_CONTACTS } from './types';
 import type {
   AtlasAccessNode,
   ChatMessage,
+  CommunicationArea,
+  CommunicationComposerPrefill,
+  CommunicationMessage,
+  CommunicationReply,
+  CommunicationSenderRole,
   ContactHubEntry,
   Conversation,
   EmergencyProtocolRecord,
   HealthSecurityDomain,
   NetworkPost,
   PersonaConfig,
+  QueuedAiQuestion,
   SavedIaSummary,
   SectorNetwork,
   SectorRecord,
@@ -120,12 +137,14 @@ import type {
   UserProfile,
   WorkspaceTab,
 } from './types';
+import { COMMUNICATION_AREAS } from './services/communicationService';
 import { buildSystemInstruction } from './utils/promptBuilder';
 
 const STORAGE_CONVS_KEY = 'iai_magnos_conversations_v1';
 const STORAGE_PERSONA_KEY = 'iai_magnos_persona_v2';
 const STORAGE_CONTACTS_KEY = 'iai_magnos_contacts_v1';
 const STORAGE_REGION_LOCATOR_KEY = 'iai_magnos_region_locator_v1';
+const STORAGE_QUEUED_QUESTIONS_KEY = 'iai_magnos_queued_questions_v1';
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 
 function createEmptyConversation(): Conversation {
@@ -196,6 +215,20 @@ function loadInitialContacts(): ContactHubEntry[] {
     // Ignore invalid storage
   }
   return DEFAULT_SYSTEM_CONTACTS;
+}
+
+function loadInitialQueuedQuestions(): QueuedAiQuestion[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_QUEUED_QUESTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as QueuedAiQuestion[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((q) =>
+      q.status === 'respondendo' ? { ...q, status: 'pendente' } : q
+    );
+  } catch {
+    return [];
+  }
 }
 
 export default function App() {
@@ -320,6 +353,18 @@ export default function App() {
   const [localAtlasNodes, setLocalAtlasNodes] = useState<AtlasAccessNode[]>(loadLocalAtlasNodes);
   const [remoteAtlasNodes, setRemoteAtlasNodes] = useState<AtlasAccessNode[]>([]);
   const [focusedAtlasNode, setFocusedAtlasNode] = useState<AtlasAccessNode | null>(null);
+  const [localCommMessages, setLocalCommMessages] = useState<CommunicationMessage[]>(
+    loadLocalCommunicationMessages
+  );
+  const [remoteCommMessages, setRemoteCommMessages] = useState<CommunicationMessage[]>([]);
+  const [localCommReplies, setLocalCommReplies] = useState<
+    Record<string, CommunicationReply[]>
+  >(loadLocalCommunicationReplies);
+  const [commPrefill, setCommPrefill] = useState<CommunicationComposerPrefill | null>(null);
+  const [queuedQuestions, setQueuedQuestions] = useState<QueuedAiQuestion[]>(
+    loadInitialQueuedQuestions
+  );
+  const [isProcessingQueue, setIsProcessingQueue] = useState(false);
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -371,6 +416,22 @@ export default function App() {
     saveLocalAtlasNodes(localAtlasNodes);
   }, [localAtlasNodes]);
 
+  useEffect(() => {
+    saveLocalCommunicationMessages(localCommMessages);
+  }, [localCommMessages]);
+
+  useEffect(() => {
+    saveLocalCommunicationReplies(localCommReplies);
+  }, [localCommReplies]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_QUEUED_QUESTIONS_KEY, JSON.stringify(queuedQuestions));
+    } catch {
+      // Ignore storage quota error
+    }
+  }, [queuedQuestions]);
+
   const applyProfileToPersona = useCallback((profile: UserProfile) => {
     setPersona((prev) => ({
       ...prev,
@@ -402,6 +463,7 @@ export default function App() {
         setRemoteTjeAuthorizations([]);
         setRemoteEmergencyProtocols([]);
         setRemoteAtlasNodes([]);
+        setRemoteCommMessages([]);
         return;
       }
 
@@ -507,6 +569,11 @@ export default function App() {
       (err) => setFatalError(err)
     );
 
+    const unsubCommMessages = subscribeCommunicationMessages(
+      (items) => setRemoteCommMessages(items),
+      (err) => setFatalError(err)
+    );
+
     return () => {
       unsubContacts();
       unsubConvs();
@@ -518,6 +585,7 @@ export default function App() {
       unsubTjeAuthorizations();
       unsubEmergencyProtocols();
       unsubAtlasNodes();
+      unsubCommMessages();
     };
   }, [authUser]);
 
@@ -661,10 +729,27 @@ export default function App() {
     ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [authUser, remoteAtlasNodes, localAtlasNodes]);
 
+  const communicationMessages: CommunicationMessage[] = useMemo(() => {
+    if (!authUser) return localCommMessages;
+    const seen = new Set(remoteCommMessages.map((m) => m.id));
+    return [
+      ...remoteCommMessages,
+      ...localCommMessages.filter((l) => !seen.has(l.id)),
+    ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [authUser, remoteCommMessages, localCommMessages]);
+
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? conversations[0],
     [conversations, activeId]
   );
+
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
+
+  const queuedQuestionsRef = useRef<QueuedAiQuestion[]>(queuedQuestions);
+  queuedQuestionsRef.current = queuedQuestions;
+
+  const isBusyRef = useRef(false);
 
   const handleRequestLocation = useCallback(() => {
     if (!('geolocation' in navigator)) {
@@ -989,20 +1074,189 @@ export default function App() {
     [authUser, remoteAtlasNodes]
   );
 
-  const handleNewConversation = useCallback(() => {
-    const next = createEmptyConversation();
-    if (authUser) {
-      setDraftConvs((prev) => [next, ...prev]);
-    } else {
-      setLocalConversations((prev) => [next, ...prev]);
+  const handlePublishCommunicationMessage = useCallback(
+    async (input: {
+      senderRole: CommunicationSenderRole;
+      area: CommunicationArea;
+      subject: string;
+      message: string;
+      whatsappPhone?: string;
+      allowPeerWhatsapp: boolean;
+      regionLabel?: string;
+      referenceTab?: string;
+    }) => {
+      const displayName =
+        userProfile?.aiName || userProfile?.fullName || persona.userName || 'Participante IAI';
+      if (authUser) {
+        await publishCommunicationMessageRemote({
+          ...input,
+          authorId: authUser.uid,
+          authorName: displayName,
+        });
+        return;
+      }
+      const now = new Date().toISOString();
+      const localItem: CommunicationMessage = {
+        id: crypto.randomUUID(),
+        authorId: 'local',
+        authorName: displayName,
+        senderRole: input.senderRole,
+        area: input.area,
+        subject: input.subject,
+        message: input.message,
+        whatsappPhone: input.whatsappPhone,
+        allowPeerWhatsapp: input.allowPeerWhatsapp,
+        regionLabel: input.regionLabel,
+        referenceTab: input.referenceTab,
+        visibility: 'comunidade_iai',
+        status: 'ativo',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setLocalCommMessages((prev) => [localItem, ...prev]);
+    },
+    [authUser, persona.userName, userProfile?.aiName, userProfile?.fullName]
+  );
+
+  const handleCloseCommunicationMessage = useCallback(
+    (messageId: string) => {
+      const isRemote = Boolean(authUser && remoteCommMessages.some((m) => m.id === messageId));
+      if (isRemote && authUser) {
+        void closeCommunicationMessageRemote(messageId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        const now = new Date().toISOString();
+        setLocalCommMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, status: 'encerrado', updatedAt: now } : m))
+        );
+      }
+    },
+    [authUser, remoteCommMessages]
+  );
+
+  const handleDeleteCommunicationMessage = useCallback(
+    (messageId: string) => {
+      const isRemote = Boolean(authUser && remoteCommMessages.some((m) => m.id === messageId));
+      if (isRemote && authUser) {
+        void deleteCommunicationMessageRemote(messageId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalCommMessages((prev) => prev.filter((m) => m.id !== messageId));
+        setLocalCommReplies((prev) => {
+          if (!prev[messageId]) return prev;
+          const next = { ...prev };
+          delete next[messageId];
+          return next;
+        });
+      }
+    },
+    [authUser, remoteCommMessages]
+  );
+
+  const handleAddLocalCommReply = useCallback(
+    (messageId: string, reply: Omit<CommunicationReply, 'id' | 'createdAt'>) => {
+      const created: CommunicationReply = {
+        ...reply,
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
+      setLocalCommReplies((prev) => ({
+        ...prev,
+        [messageId]: [...(prev[messageId] ?? []), created],
+      }));
+    },
+    []
+  );
+
+  const handleDeleteLocalCommReply = useCallback((messageId: string, replyId: string) => {
+    setLocalCommReplies((prev) => ({
+      ...prev,
+      [messageId]: (prev[messageId] ?? []).filter((r) => r.id !== replyId),
+    }));
+  }, []);
+
+  const handleOpenCommunicationArea = useCallback((prefill?: CommunicationComposerPrefill) => {
+    setCommPrefill(prefill ?? { area: 'empresa' });
+    setActiveTab('communicate');
+  }, []);
+
+  const handleOpenTargetTabFromComm = useCallback((area: CommunicationArea) => {
+    switch (area) {
+      case 'empresa':
+        setActiveTab('business');
+        break;
+      case 'rede':
+        setActiveTab('network');
+        break;
+      case 'mapa':
+        setActiveTab('gps');
+        break;
+      case 'atividades':
+        setActiveTab('activities');
+        break;
+      case 'orgaos':
+      case 'cultura':
+        setActiveTab('civic_culture');
+        break;
     }
-    setActiveId(next.id);
-    setActiveTab('chat');
-    setSidebarOpen(false);
-  }, [authUser]);
+  }, []);
+
+  const handleCreateConversation = useCallback(
+    (customTitle?: string): string => {
+      const next = createEmptyConversation();
+      const cleanTitle = customTitle?.trim().slice(0, 140);
+      if (cleanTitle) {
+        next.title = cleanTitle;
+      }
+      if (authUser) {
+        setDraftConvs((prev) => [next, ...prev]);
+      } else {
+        setLocalConversations((prev) => [next, ...prev]);
+      }
+      conversationsRef.current = [next, ...conversationsRef.current];
+      setActiveId(next.id);
+      setActiveTab('chat');
+      setSidebarOpen(false);
+      return next.id;
+    },
+    [authUser]
+  );
+
+  const handleNewConversation = useCallback(() => {
+    handleCreateConversation();
+  }, [handleCreateConversation]);
+
+  const handleRenameConversation = useCallback(
+    (id: string, newTitle: string) => {
+      const clean = newTitle.trim().slice(0, 140);
+      if (!clean) return;
+      if (authUser) {
+        const isRemote = remoteConvs.some((c) => c.id === id);
+        if (isRemote) {
+          void updateConversationRecord(authUser.uid, id, { title: clean }).catch((err) => {
+            setFatalError(err instanceof Error ? err : new Error(String(err)));
+          });
+        } else {
+          const now = new Date().toISOString();
+          setDraftConvs((prev) =>
+            prev.map((c) => (c.id === id ? { ...c, title: clean, updatedAt: now } : c))
+          );
+        }
+        return;
+      }
+      const now = new Date().toISOString();
+      setLocalConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title: clean, updatedAt: now } : c))
+      );
+    },
+    [authUser, remoteConvs]
+  );
 
   const handleDeleteConversation = useCallback(
     (id: string) => {
+      setQueuedQuestions((prev) => prev.filter((q) => q.conversationId !== id));
       if (authUser) {
         const isRemote = remoteConvs.some((c) => c.id === id);
         setDraftConvs((prev) => prev.filter((c) => c.id !== id));
@@ -1039,7 +1293,13 @@ export default function App() {
       previousInteractionId?: string,
       overrideTools?: PersonaConfig['tools'],
       overrideStructuredMode?: StructuredChatMode
-    ) => {
+    ): Promise<{
+      ok: boolean;
+      assistantMessage?: ChatMessage;
+      interactionId?: string;
+      error?: string;
+    }> => {
+      isBusyRef.current = true;
       setIsLoading(true);
       try {
         const history = priorMessages
@@ -1158,6 +1418,12 @@ export default function App() {
             )
           );
         }
+
+        return {
+          ok: true,
+          assistantMessage,
+          interactionId: data.id ?? previousInteractionId,
+        };
       } catch (err: unknown) {
         const message =
           err instanceof Error ? err.message : 'Não foi possível obter resposta da IAI Magnos.';
@@ -1187,7 +1453,9 @@ export default function App() {
             )
           );
         }
+        return { ok: false, error: message };
       } finally {
+        isBusyRef.current = false;
         setIsLoading(false);
       }
     },
@@ -1205,16 +1473,35 @@ export default function App() {
     ]
   );
 
-  const handleSendMessage = useCallback(
+  const sendMessageToSpecificConversation = useCallback(
     async (
+      targetId: string,
       text: string,
-      overrideTools?: PersonaConfig['tools'],
-      overrideStructuredMode?: StructuredChatMode
-    ) => {
-      if (!activeConversation || isLoading) return;
-      const targetId = activeConversation.id;
-      const prevInteractionId = activeConversation.lastInteractionId;
-      const priorMessages = activeConversation.messages;
+      options?: {
+        overrideTools?: PersonaConfig['tools'];
+        overrideStructuredMode?: StructuredChatMode;
+        priorMessagesOverride?: ChatMessage[];
+        previousInteractionIdOverride?: string;
+        allowWhileQueueRunning?: boolean;
+      }
+    ): Promise<{
+      ok: boolean;
+      userMessage?: ChatMessage;
+      assistantMessage?: ChatMessage;
+      interactionId?: string;
+      error?: string;
+    }> => {
+      if (!options?.allowWhileQueueRunning && isBusyRef.current) {
+        return { ok: false, error: 'Aguarde a resposta atual concluir.' };
+      }
+      const targetConv = conversationsRef.current.find((c) => c.id === targetId);
+      if (!targetConv) {
+        return { ok: false, error: 'Conversa de destino não encontrada.' };
+      }
+
+      const prevInteractionId =
+        options?.previousInteractionIdOverride ?? targetConv.lastInteractionId;
+      const priorMessages = options?.priorMessagesOverride ?? targetConv.messages;
       const now = new Date().toISOString();
 
       const userMessage: ChatMessage = {
@@ -1224,9 +1511,11 @@ export default function App() {
         timestamp: now,
       };
 
-      const isFirstMessage = priorMessages.length === 0;
+      const isFirstMessage =
+        priorMessages.length === 0 &&
+        (targetConv.title === 'Nova conversa' || !targetConv.title.trim());
       const derivedTitle = text.length > 42 ? `${text.slice(0, 42).trim()}...` : text;
-      const effectiveTitle = isFirstMessage ? derivedTitle : activeConversation.title;
+      const effectiveTitle = isFirstMessage ? derivedTitle : targetConv.title;
 
       if (authUser) {
         setTransientErrorsByConv((prev) => {
@@ -1251,8 +1540,9 @@ export default function App() {
             userMessage
           );
         } catch (err) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-          return;
+          const wrapped = err instanceof Error ? err : new Error(String(err));
+          setFatalError(wrapped);
+          return { ok: false, error: wrapped.message };
         }
       } else {
         setLocalConversations((prev) =>
@@ -1269,23 +1559,43 @@ export default function App() {
         );
       }
 
-      await callInteractionApi(
+      const result = await callInteractionApi(
         targetId,
         effectiveTitle,
         text,
         priorMessages,
         prevInteractionId,
-        overrideTools,
-        overrideStructuredMode
+        options?.overrideTools,
+        options?.overrideStructuredMode
       );
+
+      return { ...result, userMessage };
     },
-    [activeConversation, authUser, isLoading, callInteractionApi]
+    [authUser, callInteractionApi]
+  );
+
+  const handleSendMessage = useCallback(
+    async (
+      text: string,
+      overrideTools?: PersonaConfig['tools'],
+      overrideStructuredMode?: StructuredChatMode
+    ) => {
+      if (!activeConversation || isLoading || isProcessingQueue) return;
+      await sendMessageToSpecificConversation(activeConversation.id, text, {
+        overrideTools,
+        overrideStructuredMode,
+      });
+    },
+    [activeConversation, isLoading, isProcessingQueue, sendMessageToSpecificConversation]
   );
 
   const handleRetryMessage = useCallback(
-    async (errorIndex: number) => {
-      if (!activeConversation || isLoading) return;
-      const messages = activeConversation.messages;
+    async (errorIndex: number, conversationIdOverride?: string) => {
+      const targetConv = conversationIdOverride
+        ? conversationsRef.current.find((c) => c.id === conversationIdOverride)
+        : activeConversation;
+      if (!targetConv || isBusyRef.current) return;
+      const messages = targetConv.messages;
       const targetErrorMsg = messages[errorIndex];
       if (!targetErrorMsg || !targetErrorMsg.error) return;
 
@@ -1300,7 +1610,7 @@ export default function App() {
       }
       if (!lastUserText) return;
 
-      const targetId = activeConversation.id;
+      const targetId = targetConv.id;
       const priorMessages = messages.slice(0, lastUserIndex);
 
       if (authUser) {
@@ -1323,13 +1633,206 @@ export default function App() {
 
       await callInteractionApi(
         targetId,
-        activeConversation.title,
+        targetConv.title,
         lastUserText,
         priorMessages,
-        activeConversation.lastInteractionId
+        targetConv.lastInteractionId
       );
     },
-    [activeConversation, authUser, isLoading, callInteractionApi]
+    [activeConversation, authUser, callInteractionApi]
+  );
+
+  const handleAnswerPendingInConversation = useCallback(
+    async (conversationId: string) => {
+      const targetConv = conversationsRef.current.find((c) => c.id === conversationId);
+      if (!targetConv || isBusyRef.current) return;
+      setActiveId(conversationId);
+      setActiveTab('chat');
+
+      const msgs = targetConv.messages;
+      if (msgs.length === 0) return;
+      const lastIndex = msgs.length - 1;
+      const lastMsg = msgs[lastIndex];
+
+      if (lastMsg.error) {
+        await handleRetryMessage(lastIndex, conversationId);
+        return;
+      }
+
+      if (lastMsg.role === 'user' && lastMsg.content.trim()) {
+        await callInteractionApi(
+          conversationId,
+          targetConv.title,
+          lastMsg.content,
+          msgs.slice(0, lastIndex),
+          targetConv.lastInteractionId
+        );
+      }
+    },
+    [callInteractionApi, handleRetryMessage]
+  );
+
+  const handleAddQueuedQuestions = useCallback(
+    (conversationId: string, questions: string[]) => {
+      const now = new Date().toISOString();
+      const items: QueuedAiQuestion[] = questions
+        .map((q) => q.trim())
+        .filter((q) => q.length >= 2)
+        .map((q) => ({
+          id: crypto.randomUUID(),
+          conversationId,
+          question: q,
+          status: 'pendente',
+          createdAt: now,
+        }));
+      if (items.length === 0) return;
+      setQueuedQuestions((prev) => [...prev, ...items]);
+    },
+    []
+  );
+
+  const handleUpdateQueuedQuestion = useCallback((id: string, text: string) => {
+    const clean = text.trim();
+    if (clean.length < 2) return;
+    setQueuedQuestions((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, question: clean, status: 'pendente', error: undefined } : item
+      )
+    );
+  }, []);
+
+  const handleRemoveQueuedQuestion = useCallback((id: string) => {
+    setQueuedQuestions((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const handleClearAnsweredQuestions = useCallback(() => {
+    setQueuedQuestions((prev) => prev.filter((item) => item.status !== 'respondida'));
+  }, []);
+
+  const executeQueuedQuestions = useCallback(
+    async (itemsToRun: QueuedAiQuestion[]) => {
+      if (itemsToRun.length === 0 || isProcessingQueue || isBusyRef.current) return;
+      setIsProcessingQueue(true);
+
+      const perConvHistory = new Map<string, ChatMessage[]>();
+      const perConvInteractionId = new Map<string, string | undefined>();
+
+      try {
+        for (const item of itemsToRun) {
+          let targetConvId = item.conversationId;
+          let conv = conversationsRef.current.find((c) => c.id === targetConvId);
+          if (!conv) {
+            targetConvId = handleCreateConversation(item.question.slice(0, 42));
+            await new Promise((r) => setTimeout(r, 20));
+            conv = conversationsRef.current.find((c) => c.id === targetConvId);
+          }
+
+          if (conv && !perConvHistory.has(targetConvId)) {
+            perConvHistory.set(targetConvId, [...conv.messages]);
+            perConvInteractionId.set(targetConvId, conv.lastInteractionId);
+          }
+
+          setActiveId(targetConvId);
+          setQueuedQuestions((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? { ...q, conversationId: targetConvId, status: 'respondendo', error: undefined }
+                : q
+            )
+          );
+
+          const priorMsgs = perConvHistory.get(targetConvId) ?? [];
+          const prevInterId = perConvInteractionId.get(targetConvId);
+
+          const result = await sendMessageToSpecificConversation(targetConvId, item.question, {
+            priorMessagesOverride: priorMsgs,
+            previousInteractionIdOverride: prevInterId,
+            allowWhileQueueRunning: true,
+          });
+
+          if (result.ok && result.assistantMessage) {
+            const updatedHistory = [...priorMsgs];
+            if (result.userMessage) updatedHistory.push(result.userMessage);
+            updatedHistory.push(result.assistantMessage);
+            perConvHistory.set(targetConvId, updatedHistory);
+            if (result.interactionId) {
+              perConvInteractionId.set(targetConvId, result.interactionId);
+            }
+
+            setQueuedQuestions((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'respondida',
+                      answerPreview: result.assistantMessage?.content.slice(0, 260),
+                      answeredAt: new Date().toISOString(),
+                      error: undefined,
+                    }
+                  : q
+              )
+            );
+          } else {
+            setQueuedQuestions((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'erro',
+                      error: result.error || 'Falha ao obter resposta da IA.',
+                    }
+                  : q
+              )
+            );
+          }
+        }
+      } finally {
+        setIsProcessingQueue(false);
+      }
+    },
+    [handleCreateConversation, isProcessingQueue, sendMessageToSpecificConversation]
+  );
+
+  const handleRunSingleQueuedQuestion = useCallback(
+    (questionId: string) => {
+      const target = queuedQuestionsRef.current.find((q) => q.id === questionId);
+      if (!target) return;
+      void executeQueuedQuestions([target]);
+    },
+    [executeQueuedQuestions]
+  );
+
+  const handleRunAllPendingQuestions = useCallback(
+    (conversationId?: string) => {
+      const targets = queuedQuestionsRef.current.filter(
+        (q) =>
+          (q.status === 'pendente' || q.status === 'erro') &&
+          (!conversationId || q.conversationId === conversationId)
+      );
+      if (targets.length === 0) return;
+      void executeQueuedQuestions(targets);
+    },
+    [executeQueuedQuestions]
+  );
+
+  const handleAskAiAboutCommMessage = useCallback(
+    (msg: CommunicationMessage, targetConversationId: string) => {
+      const areaMeta = COMMUNICATION_AREAS.find((a) => a.id === msg.area);
+      const areaLabel = areaMeta?.label ?? msg.area;
+      const prompt = [
+        `Preciso responder à seguinte dúvida/comunicação recebida na área "${areaLabel}"${
+          msg.regionLabel ? ` (${msg.regionLabel})` : ''
+        }:`,
+        `Assunto: ${msg.subject}`,
+        `Autor (${msg.authorName}): "${msg.message}"`,
+        'Por favor, elabore uma resposta clara, útil e objetiva em português do Brasil para orientar este cliente/participante (incluindo contatos, locais ou orientações práticas se aplicável).',
+      ].join('\n');
+
+      setActiveId(targetConversationId);
+      setActiveTab('chat');
+      void sendMessageToSpecificConversation(targetConversationId, prompt);
+    },
+    [sendMessageToSpecificConversation]
   );
 
   const handleLaunchBusinessChatbot = useCallback(
@@ -1779,6 +2282,28 @@ export default function App() {
                 onFocusAtlasNodeOnMap={handleFocusAtlasNodeOnMap}
                 onOpenAtlasWorkspace={() => setActiveTab('atlas')}
                 onOpenGpsMap={() => setActiveTab('gps')}
+                conversations={conversations}
+                activeConversationId={activeConversation?.id ?? ''}
+                queuedQuestions={queuedQuestions}
+                communicationMessages={communicationMessages}
+                isProcessingQueue={isProcessingQueue}
+                onSelectConversation={(id) => {
+                  setActiveId(id);
+                  setActiveTab('chat');
+                }}
+                onCreateConversation={handleCreateConversation}
+                onRenameConversation={handleRenameConversation}
+                onDeleteConversation={handleDeleteConversation}
+                onAnswerPendingInConversation={(convId) =>
+                  void handleAnswerPendingInConversation(convId)
+                }
+                onAddQueuedQuestions={handleAddQueuedQuestions}
+                onUpdateQueuedQuestion={handleUpdateQueuedQuestion}
+                onRemoveQueuedQuestion={handleRemoveQueuedQuestion}
+                onClearAnsweredQuestions={handleClearAnsweredQuestions}
+                onRunSingleQueuedQuestion={handleRunSingleQueuedQuestion}
+                onRunAllPendingQuestions={handleRunAllPendingQuestions}
+                onAskAiAboutCommMessage={handleAskAiAboutCommMessage}
               />
             )}
             {activeTab === 'atlas' && (
@@ -1811,6 +2336,37 @@ export default function App() {
                 onOpenAuthModal={handleOpenAuthModal}
               />
             )}
+            {activeTab === 'communicate' && (
+              <CommunicationHubView
+                authUid={authUser?.uid ?? null}
+                authorName={
+                  userProfile?.aiName ||
+                  userProfile?.fullName ||
+                  persona.userName ||
+                  'Participante IAI'
+                }
+                accountType={userProfile?.accountType}
+                referenceRegion={persona.referenceRegion}
+                detectedRegionLabel={detectedRegion?.label}
+                activeSurface={activeSurface}
+                messages={communicationMessages}
+                localRepliesMap={localCommReplies}
+                prefill={commPrefill}
+                onClearPrefill={() => setCommPrefill(null)}
+                onPublishMessage={handlePublishCommunicationMessage}
+                onCloseMessage={handleCloseCommunicationMessage}
+                onDeleteMessage={handleDeleteCommunicationMessage}
+                onAddLocalReply={handleAddLocalCommReply}
+                onDeleteLocalReply={handleDeleteLocalCommReply}
+                onOpenTargetAreaTab={handleOpenTargetTabFromComm}
+                onOpenAuthModal={handleOpenAuthModal}
+                onAskAiAboutMessage={(msg) => {
+                  const targetConvId =
+                    activeConversation?.id || handleCreateConversation(msg.subject);
+                  handleAskAiAboutCommMessage(msg, targetConvId);
+                }}
+              />
+            )}
             {activeTab === 'network' && (
               <NetworkFeedView
                 authUser={authUser}
@@ -1832,6 +2388,7 @@ export default function App() {
                   setFocusedNetworkPost(post);
                   setActiveTab('gps');
                 }}
+                onOpenCommunicationArea={handleOpenCommunicationArea}
               />
             )}
             {activeTab === 'gps' && (
@@ -1874,10 +2431,14 @@ export default function App() {
                 onOpenAtlasWorkspace={() => setActiveTab('atlas')}
                 onAskAtlas={(prompt) => handleAskAtlas(prompt, { openChatTab: true })}
                 onPublishPlaceToAtlas={handlePublishAtlasNode}
+                onOpenCommunicationArea={handleOpenCommunicationArea}
               />
             )}
             {activeTab === 'activities' && (
-              <ActivitiesView onLaunchActivityInChat={handleTestPromptInChat} />
+              <ActivitiesView
+                onLaunchActivityInChat={handleTestPromptInChat}
+                onOpenCommunicationArea={handleOpenCommunicationArea}
+              />
             )}
             {activeTab === 'civic_culture' && (
               <PublicCulturalActivitiesView
@@ -1898,6 +2459,7 @@ export default function App() {
                   setNetworkPrefill(prefill);
                   setActiveTab('network');
                 }}
+                onOpenCommunicationArea={handleOpenCommunicationArea}
               />
             )}
             {activeTab === 'business' && (
@@ -1927,6 +2489,7 @@ export default function App() {
                   setActiveTab('gps');
                 }}
                 onOpenUrgencyModal={handleOpenUrgencyModal}
+                onOpenCommunicationArea={handleOpenCommunicationArea}
               />
             )}
             {activeTab === 'urgency' && (

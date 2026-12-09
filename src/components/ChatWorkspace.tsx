@@ -10,6 +10,8 @@ import {
   Globe,
   Link2,
   MapPin,
+  MessagesSquare,
+  Play,
   RotateCcw,
   Scale,
   Send,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AtlasMapsNetworkPanel } from './AtlasMapsNetworkPanel';
+import { ConversationManagerPanel } from './ConversationManagerPanel';
 import {
   StructuredHealthSecurityPanel,
   type StructuredProtocolSubmitPayload,
@@ -28,11 +31,14 @@ import type { PublishAtlasNodeInput } from '../services/atlasNetworkService';
 import type {
   AtlasAccessNode,
   ChatMessage,
+  CommunicationMessage,
   ContactHubEntry,
+  Conversation,
   EmergencyProtocolRecord,
   GroundingLink,
   InteractionStep,
   PersonaConfig,
+  QueuedAiQuestion,
   SectorRecord,
   StructuredChatMode,
   ThinkingLevelOption,
@@ -88,6 +94,23 @@ interface ChatWorkspaceProps {
   onFocusAtlasNodeOnMap?: (node: AtlasAccessNode) => void;
   onOpenAtlasWorkspace?: () => void;
   onOpenGpsMap?: () => void;
+  conversations: Conversation[];
+  activeConversationId: string;
+  queuedQuestions: QueuedAiQuestion[];
+  communicationMessages: CommunicationMessage[];
+  isProcessingQueue: boolean;
+  onSelectConversation: (id: string) => void;
+  onCreateConversation: (title?: string) => string;
+  onRenameConversation: (id: string, newTitle: string) => void;
+  onDeleteConversation: (id: string) => void;
+  onAnswerPendingInConversation: (conversationId: string) => void;
+  onAddQueuedQuestions: (conversationId: string, questions: string[]) => void;
+  onUpdateQueuedQuestion: (id: string, text: string) => void;
+  onRemoveQueuedQuestion: (id: string) => void;
+  onClearAnsweredQuestions: () => void;
+  onRunSingleQueuedQuestion: (questionId: string) => void;
+  onRunAllPendingQuestions: (conversationId?: string) => void;
+  onAskAiAboutCommMessage: (msg: CommunicationMessage, targetConversationId: string) => void;
 }
 
 const THINKING_OPTIONS: Array<{ value: ThinkingLevelOption; label: string }> = [
@@ -350,15 +373,40 @@ export function ChatWorkspace({
   onFocusAtlasNodeOnMap,
   onOpenAtlasWorkspace,
   onOpenGpsMap,
+  conversations,
+  activeConversationId,
+  queuedQuestions,
+  communicationMessages,
+  isProcessingQueue,
+  onSelectConversation,
+  onCreateConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  onAnswerPendingInConversation,
+  onAddQueuedQuestions,
+  onUpdateQueuedQuestion,
+  onRemoveQueuedQuestion,
+  onClearAnsweredQuestions,
+  onRunSingleQueuedQuestion,
+  onRunAllPendingQuestions,
+  onAskAiAboutCommMessage,
 }: ChatWorkspaceProps) {
   const isMobileSurface = activeSurface === 'mobile';
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
+  const pendingQueueCount = queuedQuestions.filter(
+    (q) => q.status === 'pendente' || q.status === 'erro'
+  ).length;
+  const lastActiveMessage = messages[messages.length - 1];
+  const hasUnansweredLastQuestion = Boolean(
+    lastActiveMessage && lastActiveMessage.role === 'user'
+  );
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -488,6 +536,24 @@ export function ChatWorkspace({
           </div>
 
           <div className="flex items-center gap-2 text-[11px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setManagerOpen((prev) => !prev)}
+              aria-expanded={managerOpen}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+              } ${
+                managerOpen
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {isMobileSurface ? 'Gerir' : 'Gerir Conversas'} ({conversations.length})
+                {pendingQueueCount > 0 ? ` · ${pendingQueueCount}` : ''}
+              </span>
+            </button>
             {activeTjeAuth && !isMobileSurface && (
               <span className="hidden sm:inline text-slate-600 tabular-nums">
                 {activeTjeAuth.tribunalCode} · {activeTjeAuth.processOrActNumber}
@@ -513,6 +579,33 @@ export function ChatWorkspace({
         }`}
       >
         <div className="mx-auto max-w-3xl">
+          {managerOpen && (
+            <ConversationManagerPanel
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              queuedQuestions={queuedQuestions}
+              communicationMessages={communicationMessages}
+              isLoading={isLoading}
+              isProcessingQueue={isProcessingQueue}
+              activeSurface={activeSurface}
+              onClose={() => setManagerOpen(false)}
+              onSelectConversation={(id) => onSelectConversation(id)}
+              onCreateConversation={onCreateConversation}
+              onRenameConversation={onRenameConversation}
+              onDeleteConversation={onDeleteConversation}
+              onAnswerPendingInConversation={(convId) => {
+                onAnswerPendingInConversation(convId);
+                setManagerOpen(false);
+              }}
+              onAddQueuedQuestions={onAddQueuedQuestions}
+              onUpdateQueuedQuestion={onUpdateQueuedQuestion}
+              onRemoveQueuedQuestion={onRemoveQueuedQuestion}
+              onClearAnsweredQuestions={onClearAnsweredQuestions}
+              onRunSingleQueuedQuestion={onRunSingleQueuedQuestion}
+              onRunAllPendingQuestions={onRunAllPendingQuestions}
+              onAskAiAboutCommMessage={onAskAiAboutCommMessage}
+            />
+          )}
           {structuredMode === 'atlas_maps' && onPublishAtlasNode && onFocusAtlasNodeOnMap && (
             <AtlasMapsNetworkPanel
               variant="embedded"
@@ -725,6 +818,22 @@ export function ChatWorkspace({
                   </div>
                 );
               })}
+
+              {hasUnansweredLastQuestion && !isLoading && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                  <span>
+                    Esta pergunta ainda está aguardando resposta da IAI Magnos.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onAnswerPendingInConversation(activeConversationId)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>IA Responder Agora</span>
+                  </button>
+                </div>
+              )}
 
               {isLoading && (
                 <div className="flex flex-col items-start">

@@ -272,6 +272,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCommunicationMessage(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'senderRole', 'area', 'subject', 'message', 'allowPeerWhatsapp', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'senderRole', 'area', 'subject', 'message', 'whatsappPhone', 'allowPeerWhatsapp', 'regionLabel', 'referenceTab', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.senderRole is string && data.senderRole in ['cliente', 'empresa', 'rede', 'instituicao']
+        && data.area is string && data.area in ['empresa', 'rede', 'mapa', 'atividades', 'orgaos', 'cultura']
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 140
+        && data.message is string && data.message.size() >= 3 && data.message.size() <= 1000
+        && (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 30 && data.whatsappPhone.matches('^\\+?[0-9()\\s\\-]{10,25}$')))
+        && data.allowPeerWhatsapp is bool
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('referenceTab' in data) || (data.referenceTab is string && data.referenceTab.size() <= 40))
+        && data.visibility is string && data.visibility == 'comunidade_iai'
+        && data.status is string && data.status in ['ativo', 'encerrado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunicationReply(data, messageId) {
+      return data.keys().hasAll(['messageId', 'authorId', 'authorName', 'senderRole', 'replyText', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'authorId', 'authorName', 'senderRole', 'replyText', 'whatsappPhone', 'visibility', 'createdAt'])
+        && data.messageId is string && data.messageId == messageId && isValidId(data.messageId)
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.senderRole is string && data.senderRole in ['cliente', 'empresa', 'rede', 'instituicao']
+        && data.replyText is string && data.replyText.size() >= 1 && data.replyText.size() <= 600
+        && (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 30 && data.whatsappPhone.matches('^\\+?[0-9()\\s\\-]{10,25}$')))
+        && data.visibility is string && data.visibility == 'comunidade_iai'
+        && data.createdAt is timestamp;
+    }
+
     match /cpf_registry/{cpfHash} {
       allow get: if isSignedIn() && isValidCpfHash(cpfHash);
       allow create: if isSignedIn()
@@ -611,6 +643,58 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(nodeId)
         && resource.data.authorId == request.auth.uid;
+    }
+
+    match /communication_messages/{messageId} {
+      allow get: if isSignedIn()
+        && isValidId(messageId)
+        && (resource.data.visibility == 'comunidade_iai' || resource.data.authorId == request.auth.uid);
+      allow list: if isSignedIn()
+        && ((resource.data.visibility == 'comunidade_iai' && resource.data.status == 'ativo')
+            || resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && isValidCommunicationMessage(incoming())
+        && incoming().status == 'ativo'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(messageId)
+        && isValidCommunicationMessage(incoming())
+        && existing().authorId == request.auth.uid
+        && existing().status == 'ativo'
+        && incoming().authorId == existing().authorId
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'message', 'whatsappPhone', 'allowPeerWhatsapp', 'regionLabel', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(messageId)
+        && resource.data.authorId == request.auth.uid;
+
+      match /replies/{replyId} {
+        allow get: if isSignedIn()
+          && isValidId(messageId)
+          && isValidId(replyId)
+          && resource.data.visibility == 'comunidade_iai';
+        allow list: if isSignedIn()
+          && resource.data.visibility == 'comunidade_iai'
+          && resource.data.messageId == messageId;
+        allow create: if isSignedIn()
+          && isValidId(messageId)
+          && isValidId(replyId)
+          && isValidCommunicationReply(incoming(), messageId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/communication_messages/$(messageId)).data.status == 'ativo'
+          && get(/databases/$(database)/documents/communication_messages/$(messageId)).data.visibility == 'comunidade_iai';
+        allow delete: if isSignedIn()
+          && isValidId(messageId)
+          && isValidId(replyId)
+          && resource.data.authorId == request.auth.uid;
+      }
     }
   }
 }

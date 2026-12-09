@@ -5,6 +5,7 @@ import {
   Database,
   ExternalLink,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Phone,
   Plus,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type {
+  CommunicationComposerPrefill,
   ContactHubEntry,
   EntityIntent,
   SearchScale,
@@ -24,6 +26,7 @@ import type {
   UserCoordinates,
   UserProfile,
 } from '../types';
+import { buildWhatsappUrl } from '../utils/whatsapp';
 import type { NetworkComposerPrefill } from './NetworkFeedView';
 import { SectorNetworkPanel } from './SectorNetworkPanel';
 
@@ -50,6 +53,7 @@ interface BusinessHubViewProps {
     focusRecord?: SectorRecord;
   }) => void;
   onOpenUrgencyModal: (prefill?: UrgencyModalPrefill) => void;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 const BUSINESS_CATEGORIES = [
@@ -82,6 +86,7 @@ export function BusinessHubView({
   onOpenAuthModal,
   onOpenSectorOnMap,
   onOpenUrgencyModal,
+  onOpenCommunicationArea,
 }: BusinessHubViewProps) {
   const [businessSection, setBusinessSection] = useState<'sector_network' | 'directory'>(
     'sector_network'
@@ -203,6 +208,22 @@ export function BusinessHubView({
               <Siren className="h-4 w-4" aria-hidden="true" />
               <span>+ Urgência</span>
             </button>
+            {onOpenCommunicationArea && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCommunicationArea({
+                    area: 'empresa',
+                    regionLabel: referenceRegion || undefined,
+                    referenceTab: 'Empresas',
+                  })
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <span>Comunicar & WhatsApp</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -262,6 +283,7 @@ export function BusinessHubView({
             onOpenSectorOnMap={onOpenSectorOnMap}
             onOpenUrgencyModal={onOpenUrgencyModal}
             onLaunchBusinessChatbot={onLaunchBusinessChatbot}
+            onOpenCommunicationArea={onOpenCommunicationArea}
           />
         )}
 
@@ -553,13 +575,53 @@ export function BusinessHubView({
 
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
                   {entry.phone && (
-                    <a
-                      href={`tel:${entry.phone.replace(/[^\d+]/g, '')}`}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 tabular-nums"
+                    <>
+                      <a
+                        href={`tel:${entry.phone.replace(/[^\d+]/g, '')}`}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 tabular-nums"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                        <span>{entry.phone}</span>
+                      </a>
+                      {(() => {
+                        const waUrl = buildWhatsappUrl(
+                          entry.phone,
+                          `Olá ${entry.name}! Encontrei seu contato na área Empresas do IAI Magnos.`
+                        );
+                        return waUrl ? (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>WhatsApp</span>
+                          </a>
+                        ) : null;
+                      })()}
+                    </>
+                  )}
+                  {onOpenCommunicationArea && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenCommunicationArea({
+                          area: 'empresa',
+                          subject: entry.name,
+                          message: entry.notes
+                            ? `Contato sobre "${entry.name}" (${entry.category}): ${entry.notes}`
+                            : `Gostaria de conversar com "${entry.name}" (${entry.category}).`,
+                          regionLabel: entry.region || referenceRegion || undefined,
+                          whatsappPhone: entry.phone,
+                          referenceTab: 'Empresas',
+                        })
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
                     >
-                      <Phone className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                      <span>{entry.phone}</span>
-                    </a>
+                      <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Comunicar</span>
+                    </button>
                   )}
                   {entry.websiteOrMap && (
                     <a

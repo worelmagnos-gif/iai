@@ -11,6 +11,7 @@ import {
   FileBarChart2,
   Loader2,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Network,
   Phone,
@@ -42,6 +43,7 @@ import {
   DEMAND_DURATION_MIN_HOURS,
   DEMAND_DURATION_PRESETS,
   SECTOR_RAMOS_CATALOG,
+  type CommunicationComposerPrefill,
   type ContactHubEntry,
   type SectorDemandSummaryResponse,
   type SectorNetwork,
@@ -51,6 +53,7 @@ import {
   type UserCoordinates,
   type UserProfile,
 } from '../types';
+import { buildWhatsappUrl } from '../utils/whatsapp';
 
 interface SectorNetworkPanelProps {
   authUid: string | null;
@@ -66,6 +69,7 @@ interface SectorNetworkPanelProps {
   onOpenSectorOnMap: (options: { networkId?: string; ramo?: string; setor?: string; focusRecord?: SectorRecord }) => void;
   onOpenUrgencyModal: (prefill: UrgencyModalPrefill) => void;
   onLaunchBusinessChatbot: (prompt: string, preferWebOnly?: boolean) => void;
+  onOpenCommunicationArea?: (prefill?: CommunicationComposerPrefill) => void;
 }
 
 const RECORD_TYPE_LABEL: Record<SectorRecordType, string> = {
@@ -88,6 +92,7 @@ export function SectorNetworkPanel({
   onOpenSectorOnMap,
   onOpenUrgencyModal,
   onLaunchBusinessChatbot,
+  onOpenCommunicationArea,
 }: SectorNetworkPanelProps) {
   const [ramoFilter, setRamoFilter] = useState<string>('todos');
   const [setorFilter, setSetorFilter] = useState<string>('todos');
@@ -128,6 +133,8 @@ export function SectorNetworkPanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [renewHoursById, setRenewHoursById] = useState<Record<string, number>>({});
   const [renewingRecordId, setRenewingRecordId] = useState<string | null>(null);
+  const [removingRecordId, setRemovingRecordId] = useState<string | null>(null);
+  const [recordActionError, setRecordActionError] = useState<string | null>(null);
   const [savedHubIds, setSavedHubIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -335,12 +342,29 @@ export function SectorNetworkPanel({
     );
     setRenewingRecordId(record.id);
     setRecError(null);
+    setRecordActionError(null);
     try {
       await renewSectorRecordWindow(record.id, targetHours);
     } catch (err: unknown) {
-      setRecError(err instanceof Error ? err.message : 'Não foi possível renovar o prazo da demanda.');
+      const msg = err instanceof Error ? err.message : 'Não foi possível renovar o prazo da demanda.';
+      setRecError(msg);
+      setRecordActionError(msg);
     } finally {
       setRenewingRecordId(null);
+    }
+  };
+
+  const handleRemoveDemandRecord = async (recordId: string) => {
+    setRemovingRecordId(recordId);
+    setRecordActionError(null);
+    try {
+      await deleteSectorRecord(recordId);
+    } catch (err: unknown) {
+      setRecordActionError(
+        err instanceof Error ? err.message : 'Não foi possível remover a demanda da rede.'
+      );
+    } finally {
+      setRemovingRecordId(null);
     }
   };
 
@@ -1416,6 +1440,12 @@ export function SectorNetworkPanel({
           </div>
         </div>
 
+        {recordActionError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {recordActionError}
+          </div>
+        )}
+
         {filteredRecords.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-2">
             <Database className="mx-auto h-6 w-6 text-slate-400" aria-hidden="true" />
@@ -1581,6 +1611,15 @@ export function SectorNetworkPanel({
                           />
                           <span>Renovar</span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={removingRecordId === rec.id}
+                          onClick={() => void handleRemoveDemandRecord(rec.id)}
+                          className="inline-flex min-h-[28px] items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>{removingRecordId === rec.id ? 'Removendo...' : 'Remover demanda'}</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1595,6 +1634,23 @@ export function SectorNetworkPanel({
                           <Phone className="h-3 w-3" aria-hidden="true" />
                           <span>{rec.contactPhone}</span>
                         </a>
+                        {(() => {
+                          const waUrl = buildWhatsappUrl(
+                            rec.contactPhone,
+                            `Olá ${rec.entityName}! Vi seu registro (${rec.ramo} · ${rec.setor}) no IAI Magnos.`
+                          );
+                          return waUrl ? (
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                            >
+                              <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                              <span>WhatsApp</span>
+                            </a>
+                          ) : null;
+                        })()}
                         <button
                           type="button"
                           onClick={() => void handleCopyText(rec.id, rec.contactPhone!)}
@@ -1613,6 +1669,26 @@ export function SectorNetworkPanel({
                           )}
                         </button>
                       </>
+                    )}
+
+                    {onOpenCommunicationArea && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenCommunicationArea({
+                            area: 'empresa',
+                            subject: `${rec.entityName} (${rec.setor})`,
+                            message: rec.itemOrActivity,
+                            regionLabel: rec.regionLabel || referenceRegion || undefined,
+                            whatsappPhone: rec.contactPhone,
+                            referenceTab: 'Rede Setorial',
+                          })
+                        }
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                      >
+                        <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                        <span>Comunicar</span>
+                      </button>
                     )}
 
                     {rec.contactChannel && (
