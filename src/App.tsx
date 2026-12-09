@@ -138,6 +138,7 @@ import type {
   WorkspaceTab,
 } from './types';
 import { COMMUNICATION_AREAS } from './services/communicationService';
+import { ApiHttpError, parseApiJsonResponse } from './utils/apiResponse';
 import { buildSystemInstruction } from './utils/promptBuilder';
 
 const STORAGE_CONVS_KEY = 'iai_magnos_conversations_v1';
@@ -1298,6 +1299,8 @@ export default function App() {
       assistantMessage?: ChatMessage;
       interactionId?: string;
       error?: string;
+      isRateLimit?: boolean;
+      retryAfterSeconds?: number;
     }> => {
       isBusyRef.current = true;
       setIsLoading(true);
@@ -1361,18 +1364,13 @@ export default function App() {
           }),
         });
 
-        const data = (await response.json()) as {
+        const data = await parseApiJsonResponse<{
           id?: string;
           outputText?: string;
           steps?: ChatMessage['steps'];
           groundingLinks?: ChatMessage['groundingLinks'];
           usage?: ChatMessage['usage'];
-          error?: string;
-        };
-
-        if (!response.ok) {
-          throw new Error(data.error || `Erro HTTP ${response.status}`);
-        }
+        }>(response, 'Não foi possível obter resposta da IAI Magnos.');
 
         const assistantMessage: ChatMessage = {
           id: crypto.randomUUID(),
@@ -1427,6 +1425,10 @@ export default function App() {
       } catch (err: unknown) {
         const message =
           err instanceof Error ? err.message : 'Não foi possível obter resposta da IAI Magnos.';
+        const isRateLimit = err instanceof ApiHttpError ? err.isRateLimit : message.includes('429');
+        const retryAfterSeconds =
+          err instanceof ApiHttpError ? err.retryAfterSeconds : undefined;
+
         const errorMessage: ChatMessage = {
           id: crypto.randomUUID(),
           role: 'assistant',
@@ -1453,7 +1455,7 @@ export default function App() {
             )
           );
         }
-        return { ok: false, error: message };
+        return { ok: false, error: message, isRateLimit, retryAfterSeconds };
       } finally {
         isBusyRef.current = false;
         setIsLoading(false);
@@ -1490,6 +1492,8 @@ export default function App() {
       assistantMessage?: ChatMessage;
       interactionId?: string;
       error?: string;
+      isRateLimit?: boolean;
+      retryAfterSeconds?: number;
     }> => {
       if (!options?.allowWhileQueueRunning && isBusyRef.current) {
         return { ok: false, error: 'Aguarde a resposta atual concluir.' };
@@ -1718,7 +1722,12 @@ export default function App() {
       const perConvInteractionId = new Map<string, string | undefined>();
 
       try {
-        for (const item of itemsToRun) {
+        for (let idx = 0; idx < itemsToRun.length; idx++) {
+          const item = itemsToRun[idx];
+          if (idx > 0) {
+            await new Promise((r) => setTimeout(r, 1400));
+          }
+
           let targetConvId = item.conversationId;
           let conv = conversationsRef.current.find((c) => c.id === targetConvId);
           if (!conv) {
@@ -1784,6 +1793,9 @@ export default function App() {
                   : q
               )
             );
+            if (result.isRateLimit) {
+              break;
+            }
           }
         }
       } finally {

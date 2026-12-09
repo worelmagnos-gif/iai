@@ -40,6 +40,7 @@ import type {
   CommunicationReply,
   CommunicationSenderRole,
 } from '../types';
+import { parseApiJsonResponse } from '../utils/apiResponse';
 import { buildWhatsappUrl, formatWhatsappDisplay } from '../utils/whatsapp';
 import type { AuthModalMode } from './AuthModal';
 
@@ -235,10 +236,10 @@ function CommunicationThreadReplies({
             'Você é a IAI Magnos auxiliando a responder perguntas de clientes e participantes em canais de comunicação por área. Seja claro, prático, factual e respeite o limite máximo de 520 caracteres.',
         }),
       });
-      const data = (await res.json()) as { outputText?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || 'Não foi possível gerar a resposta com a IA.');
-      }
+      const data = await parseApiJsonResponse<{ outputText?: string }>(
+        res,
+        'Não foi possível gerar a resposta com a IA.'
+      );
       const drafted = (data.outputText ?? '').trim().slice(0, 600);
       if (!drafted) {
         throw new Error('A IA retornou uma resposta vazia.');

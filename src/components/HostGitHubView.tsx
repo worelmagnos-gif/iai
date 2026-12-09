@@ -16,6 +16,7 @@ import {
   generateGitHubWorkflowYaml,
   generateStandaloneHtmlHost,
 } from '../utils/hostTemplateGenerator';
+import { parseApiJsonResponse } from '../utils/apiResponse';
 import { generatePythonSnippet, generateTypeScriptSnippet } from '../utils/promptBuilder';
 
 interface HostGitHubViewProps {
@@ -148,8 +149,7 @@ export function HostGitHubView({ persona, contacts }: HostGitHubViewProps) {
     setRepoError(null);
     try {
       const res = await fetch(`/api/github/repo?repo=${encodeURIComponent(target)}`);
-      const data = (await res.json()) as GitHubRepoInfo & { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Erro ao consultar GitHub');
+      const data = await parseApiJsonResponse<GitHubRepoInfo>(res, 'Erro ao consultar GitHub');
       setRepoInfo(data);
     } catch (err: unknown) {
       setRepoInfo(null);

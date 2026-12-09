@@ -18,13 +18,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type {
   CommunicationComposerPrefill,
   ContactHubEntry,
   GroundingLink,
   UserCoordinates,
 } from '../types';
+import { parseApiJsonResponse } from '../utils/apiResponse';
 import { buildWhatsappUrl, extractWhatsappFromText } from '../utils/whatsapp';
 import type { NetworkComposerPrefill } from './NetworkFeedView';
 
@@ -634,6 +635,9 @@ export function PublicCulturalActivitiesView({
   const [isLoadingLiveGuide, setIsLoadingLiveGuide] = useState(false);
   const [liveGuideError, setLiveGuideError] = useState<string | null>(null);
   const [liveGuideResult, setLiveGuideResult] = useState<LiveGuideResult | null>(null);
+  const liveGuideCacheRef = useRef<
+    Map<string, { value: LiveGuideResult; expiresAt: number }>
+  >(new Map());
 
   // Composer for custom local civic/cultural activity
   const [showComposer, setShowComposer] = useState(false);
@@ -708,46 +712,63 @@ export function PublicCulturalActivitiesView({
   };
 
   const handleFetchLiveGuide = async () => {
+    if (isLoadingLiveGuide) return;
+    const focus =
+      filterTab === 'orgao_publico'
+        ? 'orgaos_publicos'
+        : filterTab === 'cultural'
+          ? 'cultural'
+          : 'todas';
+    const cleanRegion = regionInput.trim() || referenceRegion.trim();
+    const cleanQuery = searchQuery.trim();
+    const cacheKey = [
+      cleanRegion.toLowerCase(),
+      focus,
+      todayIso,
+      cleanQuery.toLowerCase(),
+      userLocation ? `${userLocation.latitude.toFixed(2)},${userLocation.longitude.toFixed(2)}` : 'nogps',
+    ].join('|');
+
+    const cached = liveGuideCacheRef.current.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      setLiveGuideError(null);
+      setLiveGuideResult(cached.value);
+      return;
+    }
+
     setIsLoadingLiveGuide(true);
     setLiveGuideError(null);
     try {
-      const focus =
-        filterTab === 'orgao_publico'
-          ? 'orgaos_publicos'
-          : filterTab === 'cultural'
-            ? 'cultural'
-            : 'todas';
-
       const response = await fetch('/api/civic-cultural-guide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          region: regionInput.trim() || referenceRegion.trim(),
+          region: cleanRegion,
           focus,
           dateIso: todayIso,
-          query: searchQuery.trim() || undefined,
+          query: cleanQuery || undefined,
           location: userLocation ?? undefined,
         }),
       });
 
-      const data = (await response.json()) as {
+      const data = await parseApiJsonResponse<{
         summaryText?: string;
         groundingLinks?: GroundingLink[];
         generatedAt?: string;
         dateIso?: string;
-        error?: string;
-      };
+      }>(response, 'Não foi possível consultar a agenda regional agora.');
 
-      if (!response.ok) {
-        throw new Error(data.error || `Erro HTTP ${response.status}`);
-      }
-
-      setLiveGuideResult({
+      const resultValue: LiveGuideResult = {
         summaryText: data.summaryText ?? '',
         groundingLinks: Array.isArray(data.groundingLinks) ? data.groundingLinks : [],
         generatedAt: data.generatedAt ?? new Date().toISOString(),
         dateIso: data.dateIso ?? todayIso,
+      };
+      liveGuideCacheRef.current.set(cacheKey, {
+        value: resultValue,
+        expiresAt: Date.now() + 5 * 60 * 1000,
       });
+      setLiveGuideResult(resultValue);
     } catch (err) {
       setLiveGuideError(
         err instanceof Error

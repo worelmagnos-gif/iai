@@ -21,6 +21,7 @@ import {
   type SectorRecord,
   type SectorRecordType,
 } from '../types';
+import { parseApiJsonResponse } from '../utils/apiResponse';
 
 export const STRENGTHENING_GOAL_PRESETS = [
   'Fortalecimento de suprimentos da área',
@@ -517,12 +518,10 @@ export async function requestSectorDemandSummary(params: {
     }),
   });
 
-  const data = (await response.json()) as Partial<SectorDemandSummaryResponse> & {
-    error?: string;
-  };
-  if (!response.ok) {
-    throw new Error(data.error || `Erro HTTP ${response.status} ao gerar resumo de demanda.`);
-  }
+  const data = await parseApiJsonResponse<Partial<SectorDemandSummaryResponse>>(
+    response,
+    'Erro ao gerar resumo de demanda.'
+  );
   return {
     summaryText: data.summaryText ?? '',
     stats: data.stats ?? {

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -424,25 +425,388 @@ function extractGroundingLinks(chunks: unknown): GroundingLink[] {
   return links;
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+interface ExtractedApiError {
+  httpStatus: number;
+  isRateLimit: boolean;
+  isDailyOrBillingQuota: boolean;
+  isTransientServerError: boolean;
+  retryAfterMs?: number;
+  rawMessage: string;
+}
+
+function collectErrorStrings(err: unknown, depth = 0, out: string[] = []): string[] {
+  if (err == null || depth > 3) return out;
+  if (typeof err === 'string') {
+    out.push(err);
+    return out;
+  }
+  if (typeof err !== 'object') return out;
+  const obj = err as Record<string, unknown>;
+  for (const key of ['message', 'statusText', 'code', 'reason', 'details']) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) {
+      out.push(val);
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        collectErrorStrings(item, depth + 1, out);
+      }
+    } else if (val && typeof val === 'object') {
+      collectErrorStrings(val, depth + 1, out);
+    }
+  }
+  for (const nestedKey of ['cause', 'error', 'response', 'data']) {
+    if (obj[nestedKey] && typeof obj[nestedKey] === 'object') {
+      collectErrorStrings(obj[nestedKey], depth + 1, out);
+    }
+  }
+  return out;
+}
+
+function parseRetryAfterMsFromText(text: string): number | undefined {
+  const secMatch =
+    text.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i) ||
+    text.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?/i);
+  if (secMatch) {
+    const secs = Number(secMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.ceil(secs * 1000);
+    }
+  }
+  const msMatch = text.match(/retryDelay["\s:=]+(\d+)ms/i);
+  if (msMatch) {
+    const ms = Number(msMatch[1]);
+    if (Number.isFinite(ms) && ms > 0) {
+      return ms;
+    }
+  }
+  return undefined;
+}
+
+function extractApiErrorDetails(err: unknown): ExtractedApiError {
+  const errObj = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
+  const causeObj = (errObj.cause && typeof errObj.cause === 'object'
+    ? errObj.cause
+    : {}) as Record<string, unknown>;
+  const respObj = (errObj.response && typeof errObj.response === 'object'
+    ? errObj.response
+    : {}) as Record<string, unknown>;
+  const innerErrorObj = (errObj.error && typeof errObj.error === 'object'
+    ? errObj.error
+    : {}) as Record<string, unknown>;
+
+  const statusCandidates = [
+    errObj.status,
+    errObj.statusCode,
+    errObj.code,
+    respObj.status,
+    causeObj.status,
+    causeObj.statusCode,
+    innerErrorObj.code,
+    innerErrorObj.status,
+  ];
+
+  let numericStatus = 0;
+  for (const cand of statusCandidates) {
+    if (typeof cand === 'number' && Number.isInteger(cand) && cand >= 400 && cand <= 599) {
+      numericStatus = cand;
+      break;
+    }
+  }
+
+  const allText = collectErrorStrings(err).join(' | ');
+  const rawMessage =
+    (typeof errObj.message === 'string' && errObj.message.trim()) ||
+    allText ||
+    'Erro ao comunicar com a API do Gemini.';
+
+  if (!numericStatus) {
+    const statusFromText =
+      allText.match(/(?:got status|status|code|HTTP)\s*[:=]?\s*(4\d\d|5\d\d)\b/i) ||
+      allText.match(/\b(429|503|502|504|403|401|400)\b/);
+    if (statusFromText) {
+      numericStatus = Number(statusFromText[1]);
+    }
+  }
+
+  const upper = allText.toUpperCase();
+  const isRateLimit =
+    numericStatus === 429 ||
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('TOO MANY REQUESTS') ||
+    upper.includes('RATE_LIMIT') ||
+    upper.includes('RATE LIMIT') ||
+    upper.includes('QUOTA EXCEEDED') ||
+    upper.includes('EXCEEDED YOUR CURRENT QUOTA');
+
+  const isDailyOrBillingQuota =
+    isRateLimit &&
+    (upper.includes('LIMIT: 0') ||
+      upper.includes('BILLING') ||
+      upper.includes('PER_DAY') ||
+      upper.includes('FREE_TIER') ||
+      upper.includes('EXCEEDED YOUR CURRENT QUOTA'));
+
+  if (isRateLimit) {
+    numericStatus = 429;
+  } else if (!numericStatus || numericStatus < 400) {
+    numericStatus = 500;
+  }
+
+  let retryAfterMs: number | undefined;
+  const headersObj = respObj.headers as
+    | { get?: (name: string) => string | null }
+    | Record<string, unknown>
+    | undefined;
+  if (headersObj) {
+    const headerVal =
+      typeof (headersObj as { get?: (name: string) => string | null }).get === 'function'
+        ? (headersObj as { get: (name: string) => string | null }).get('retry-after')
+        : (headersObj as Record<string, unknown>)['retry-after'];
+    if (typeof headerVal === 'string' && headerVal.trim()) {
+      const asSeconds = Number(headerVal.trim());
+      if (Number.isFinite(asSeconds) && asSeconds > 0) {
+        retryAfterMs = Math.ceil(asSeconds * 1000);
+      } else {
+        const parsedDate = Date.parse(headerVal.trim());
+        if (Number.isFinite(parsedDate) && parsedDate > Date.now()) {
+          retryAfterMs = parsedDate - Date.now();
+        }
+      }
+    }
+  }
+  if (!retryAfterMs) {
+    retryAfterMs = parseRetryAfterMsFromText(allText);
+  }
+
+  const isTransientServerError =
+    numericStatus === 500 || numericStatus === 502 || numericStatus === 503 || numericStatus === 504;
+
+  return {
+    httpStatus: numericStatus,
+    isRateLimit,
+    isDailyOrBillingQuota,
+    isTransientServerError,
+    retryAfterMs,
+    rawMessage,
+  };
+}
+
+function formatFriendlyGeminiError(
+  details: ExtractedApiError,
+  fallbackMessage: string
+): { status: number; message: string; retryAfterSeconds?: number } {
+  const { httpStatus, isRateLimit, isDailyOrBillingQuota, retryAfterMs, rawMessage } = details;
+  const upper = rawMessage.toUpperCase();
+
+  if (
+    upper.includes('API_KEY_INVALID') ||
+    (httpStatus === 400 && rawMessage.toLowerCase().includes('api key'))
+  ) {
+    return {
+      status: 400,
+      message: 'Chave de API inválida. Verifique a configuração em Settings > Secrets.',
+    };
+  }
+
+  if (httpStatus === 403 || upper.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      message: 'Permissão negada pela API do Gemini. Verifique sua chave em Settings > Secrets.',
+    };
+  }
+
+  if (isRateLimit) {
+    const retryAfterSeconds = retryAfterMs ? Math.max(2, Math.ceil(retryAfterMs / 1000)) : 12;
+    if (isDailyOrBillingQuota) {
+      return {
+        status: 429,
+        retryAfterSeconds,
+        message:
+          'Cota da API Gemini esgotada (429 — RESOURCE_EXHAUSTED). Verifique o plano/faturamento da chave Gemini ou aguarde a renovação da cota antes de tentar novamente.',
+      };
+    }
+    return {
+      status: 429,
+      retryAfterSeconds,
+      message: `Limite temporário de requisições da API Gemini atingido (429). Aguarde cerca de ${retryAfterSeconds}s e tente novamente.`,
+    };
+  }
+
+  if (details.isTransientServerError) {
+    return {
+      status: httpStatus,
+      message:
+        rawMessage.trim() ||
+        'Serviço da API Gemini temporariamente instável. Tente novamente em alguns instantes.',
+    };
+  }
+
+  return {
+    status: httpStatus,
+    message: rawMessage.trim() || fallbackMessage,
+  };
+}
+
+function sendGeminiErrorResponse(res: Response, err: unknown, fallbackMessage: string): void {
+  const details = extractApiErrorDetails(err);
+  const formatted = formatFriendlyGeminiError(details, fallbackMessage);
+  if (formatted.status === 429 && formatted.retryAfterSeconds) {
+    res.setHeader('Retry-After', String(formatted.retryAfterSeconds));
+  }
+  res.status(formatted.status).json({
+    error: formatted.message,
+    code: details.isRateLimit ? 'RATE_LIMIT_429' : undefined,
+    retryAfterSeconds: formatted.retryAfterSeconds,
+  });
+}
+
+const GEMINI_MIN_SPACING_MS = 650;
+let geminiQueueTail: Promise<void> = Promise.resolve();
+let nextGeminiSlotAt = 0;
+let globalRateLimitUntilMs = 0;
+
+function enqueueGeminiTask<T>(task: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    const now = Date.now();
+    if (globalRateLimitUntilMs - now > 18_000) {
+      const waitSecs = Math.ceil((globalRateLimitUntilMs - now) / 1000);
+      throw Object.assign(
+        new Error(`Limite de requisições atingido (429). Retry in ${waitSecs}s`),
+        { status: 429 }
+      );
+    }
+
+    const waitUntil = Math.max(now, nextGeminiSlotAt, globalRateLimitUntilMs);
+    const delay = waitUntil - now;
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    nextGeminiSlotAt = Date.now() + GEMINI_MIN_SPACING_MS;
+    return await task();
+  };
+
+  const resultPromise = geminiQueueTail.then(run, run);
+  geminiQueueTail = resultPromise.then(
+    () => undefined,
+    () => undefined
+  );
+  return resultPromise;
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      return await fn();
+      return await enqueueGeminiTask(fn);
     } catch (err: unknown) {
       lastError = err;
-      const errObj = err as { status?: number };
-      const status = errObj?.status;
-      const isRetryable = status === 503 || status === 500 || status === 429;
+      const details = extractApiErrorDetails(err);
+
+      if (details.isRateLimit) {
+        const cooldownMs = Math.min(20_000, Math.max(2500, details.retryAfterMs ?? 3500));
+        globalRateLimitUntilMs = Math.max(globalRateLimitUntilMs, Date.now() + cooldownMs);
+      }
+
+      if (details.isDailyOrBillingQuota && details.rawMessage.toUpperCase().includes('LIMIT: 0')) {
+        throw err;
+      }
+
+      if (details.retryAfterMs && details.retryAfterMs > 16_000) {
+        throw err;
+      }
+
+      const isRetryable = details.isRateLimit || details.isTransientServerError;
       if (!isRetryable || attempt === maxRetries) {
         throw err;
       }
-      const delayMs = 500 * Math.pow(2, attempt);
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+      const baseDelayMs = details.isRateLimit
+        ? Math.min(10_000, 1500 * Math.pow(2, attempt))
+        : Math.min(6_000, 750 * Math.pow(2, attempt));
+      const hintedDelay =
+        details.retryAfterMs && details.retryAfterMs <= 14_000
+          ? Math.max(baseDelayMs, details.retryAfterMs)
+          : baseDelayMs;
+      const jitterMs = Math.floor(Math.random() * 450);
+      await new Promise((resolve) => setTimeout(resolve, hintedDelay + jitterMs));
     }
   }
   throw lastError;
 }
+
+class SimpleTtlCache<T> {
+  private readonly store = new Map<string, { value: T; expiresAt: number }>();
+  private readonly inFlight = new Map<string, Promise<T>>();
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxEntries = 60
+  ) {}
+
+  get(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: T): void {
+    if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, {
+      value,
+      expiresAt: Date.now() + this.ttlMs,
+    });
+  }
+
+  async getOrCompute(key: string, compute: () => Promise<T>): Promise<T> {
+    const cached = this.get(key);
+    if (cached !== undefined) return cached;
+
+    const pending = this.inFlight.get(key);
+    if (pending) return await pending;
+
+    const promise = compute().then((val) => {
+      this.set(key, val);
+      return val;
+    });
+
+    this.inFlight.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+}
+
+const civicGuideCache = new SimpleTtlCache<{
+  summaryText: string;
+  groundingLinks: GroundingLink[];
+  generatedAt: string;
+  dateIso: string;
+}>(8 * 60 * 1000, 50);
+
+const sectorDemandCache = new SimpleTtlCache<{
+  summaryText: string;
+  stats: {
+    totalRecords: number;
+    demandas: number;
+    capacidades: number;
+    contatosDiretos: number;
+    urgentes: number;
+  };
+  generatedAt: string;
+}>(5 * 60 * 1000, 40);
+
+const githubRepoCache = new SimpleTtlCache<Record<string, unknown>>(2 * 60 * 1000, 30);
 
 async function startServer() {
   const app = express();
@@ -654,27 +1018,7 @@ async function startServer() {
         usage: interactionObj.usage ?? null,
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      const status =
-        typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
-      const rawMessage = errorObj?.message || 'Erro ao comunicar com a API do Gemini.';
-
-      let friendlyMessage = rawMessage;
-      if (
-        rawMessage.includes('API_KEY_INVALID') ||
-        (status === 400 && rawMessage.includes('API key'))
-      ) {
-        friendlyMessage =
-          'Chave de API inválida. Verifique a configuração em Settings > Secrets.';
-      } else if (status === 403 || rawMessage.includes('PERMISSION_DENIED')) {
-        friendlyMessage =
-          'Permissão negada pela API do Gemini. Verifique sua chave em Settings > Secrets.';
-      } else if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-        friendlyMessage =
-          'Limite de requisições atingido (429). Aguarde alguns instantes ou verifique sua cota em Settings > Secrets.';
-      }
-
-      res.status(status).json({ error: friendlyMessage });
+      sendGeminiErrorResponse(res, err, 'Erro ao comunicar com a API do Gemini.');
     }
   });
 
@@ -748,98 +1092,118 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const webPromise = withRetry(() =>
-        ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: webPrompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-          },
-        })
-      );
+      const cacheKey = [
+        region.toLowerCase(),
+        focus,
+        dateIso,
+        customQuery.toLowerCase(),
+        includeMapsGrounding ? 'maps1' : 'maps0',
+        hasCoords ? `${(lat as number).toFixed(2)},${(lng as number).toFixed(2)}` : 'nocoords',
+      ].join('|');
 
-      const mapsConfig: Record<string, unknown> = {
-        tools: [{ googleMaps: {} }],
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
-      };
-      if (hasCoords) {
-        mapsConfig.toolConfig = {
-          retrievalConfig: {
-            latLng: {
-              latitude: lat as number,
-              longitude: lng as number,
-            },
-          },
-        };
-      }
-
-      const mapsPromise = includeMapsGrounding
-        ? withRetry(() =>
+      const result = await civicGuideCache.getOrCompute(cacheKey, async () => {
+        let webSettledValue: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+        let webFailure: unknown = null;
+        try {
+          webSettledValue = await withRetry(() =>
             ai.models.generateContent({
               model: MODEL_NAME,
-              contents: mapsPrompt,
-              config: mapsConfig as Parameters<typeof ai.models.generateContent>[0]['config'],
+              contents: webPrompt,
+              config: {
+                tools: [{ googleSearch: {} }],
+                thinkingConfig: {
+                  thinkingLevel: ThinkingLevel.LOW,
+                },
+              },
             })
-          )
-        : Promise.resolve(null);
-
-      const [webSettled, mapsSettled] = await Promise.allSettled([webPromise, mapsPromise]);
-
-      if (webSettled.status === 'rejected' && mapsSettled.status === 'rejected') {
-        throw webSettled.reason;
-      }
-
-      const webLinks =
-        webSettled.status === 'fulfilled'
-          ? extractGroundingLinks(webSettled.value.candidates?.[0]?.groundingMetadata?.groundingChunks)
-          : [];
-      const mapsLinks =
-        mapsSettled.status === 'fulfilled' && mapsSettled.value
-          ? extractGroundingLinks(
-              mapsSettled.value.candidates?.[0]?.groundingMetadata?.groundingChunks
-            )
-          : [];
-
-      const seenUris = new Set<string>();
-      const groundingLinks: GroundingLink[] = [];
-      for (const link of [...mapsLinks, ...webLinks]) {
-        if (!seenUris.has(link.uri)) {
-          seenUris.add(link.uri);
-          groundingLinks.push(link);
+          );
+        } catch (err) {
+          webFailure = err;
         }
-      }
 
-      const webText = webSettled.status === 'fulfilled' ? (webSettled.value.text ?? '').trim() : '';
-      const mapsText =
-        mapsSettled.status === 'fulfilled' && mapsSettled.value
-          ? (mapsSettled.value.text ?? '').trim()
-          : '';
+        let mapsSettledValue: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+        let mapsFailure: unknown = null;
+        if (includeMapsGrounding) {
+          const webDetails = webFailure ? extractApiErrorDetails(webFailure) : null;
+          if (!webDetails?.isRateLimit) {
+            try {
+              const mapsConfig: Record<string, unknown> = {
+                tools: [{ googleMaps: {} }],
+                thinkingConfig: {
+                  thinkingLevel: ThinkingLevel.LOW,
+                },
+              };
+              if (hasCoords) {
+                mapsConfig.toolConfig = {
+                  retrievalConfig: {
+                    latLng: {
+                      latitude: lat as number,
+                      longitude: lng as number,
+                    },
+                  },
+                };
+              }
 
-      const combinedText = [
-        webText,
-        mapsText ? `--- Locais verificados no Google Maps (tempo real) ---\n${mapsText}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+              mapsSettledValue = await withRetry(() =>
+                ai.models.generateContent({
+                  model: MODEL_NAME,
+                  contents: mapsPrompt,
+                  config: mapsConfig as Parameters<typeof ai.models.generateContent>[0]['config'],
+                })
+              );
+            } catch (err) {
+              mapsFailure = err;
+            }
+          } else {
+            mapsFailure = webFailure;
+          }
+        }
 
-      res.json({
-        summaryText: combinedText,
-        groundingLinks,
-        generatedAt: new Date().toISOString(),
-        dateIso,
+        if (!webSettledValue && !mapsSettledValue) {
+          throw webFailure ?? mapsFailure ?? new Error('Não foi possível consultar a agenda regional.');
+        }
+
+        const webLinks = webSettledValue
+          ? extractGroundingLinks(webSettledValue.candidates?.[0]?.groundingMetadata?.groundingChunks)
+          : [];
+        const mapsLinks = mapsSettledValue
+          ? extractGroundingLinks(mapsSettledValue.candidates?.[0]?.groundingMetadata?.groundingChunks)
+          : [];
+
+        const seenUris = new Set<string>();
+        const groundingLinks: GroundingLink[] = [];
+        for (const link of [...mapsLinks, ...webLinks]) {
+          if (!seenUris.has(link.uri)) {
+            seenUris.add(link.uri);
+            groundingLinks.push(link);
+          }
+        }
+
+        const webText = webSettledValue ? (webSettledValue.text ?? '').trim() : '';
+        const mapsText = mapsSettledValue ? (mapsSettledValue.text ?? '').trim() : '';
+
+        const combinedText = [
+          webText,
+          mapsText ? `--- Locais verificados no Google Maps (tempo real) ---\n${mapsText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        return {
+          summaryText: combinedText,
+          groundingLinks,
+          generatedAt: new Date().toISOString(),
+          dateIso,
+        };
       });
+
+      res.json(result);
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      const status =
-        typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
-      const rawMessage =
-        errorObj?.message || 'Erro ao buscar agenda de órgãos públicos e eventos culturais.';
-      res.status(status).json({ error: rawMessage });
+      sendGeminiErrorResponse(
+        res,
+        err,
+        'Erro ao buscar agenda de órgãos públicos e eventos culturais.'
+      );
     }
   });
 
@@ -952,31 +1316,39 @@ async function startServer() {
         recordsText,
       ].join('\n');
 
-      const ai = getGenAIClient();
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: prompt,
-          config: {
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-          },
-        })
-      );
+      const summaryCacheKey = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ networkName, ramo, setor, region, sanitized }))
+        .digest('hex');
 
-      res.json({
-        summaryText: (response.text ?? '').trim(),
-        stats,
-        generatedAt: new Date().toISOString(),
+      const summaryResult = await sectorDemandCache.getOrCompute(summaryCacheKey, async () => {
+        const ai = getGenAIClient();
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: prompt,
+            config: {
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
+            },
+          })
+        );
+
+        return {
+          summaryText: (response.text ?? '').trim(),
+          stats,
+          generatedAt: new Date().toISOString(),
+        };
       });
+
+      res.json(summaryResult);
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      const status =
-        typeof errorObj?.status === 'number' && errorObj.status >= 400 ? errorObj.status : 500;
-      const rawMessage =
-        errorObj?.message || 'Erro ao gerar resumo de demanda das empresas no setor.';
-      res.status(status).json({ error: rawMessage });
+      sendGeminiErrorResponse(
+        res,
+        err,
+        'Erro ao gerar resumo de demanda das empresas no setor.'
+      );
     }
   });
 
@@ -1108,67 +1480,87 @@ async function startServer() {
         return;
       }
       const [, owner, repo] = match;
-      const ghRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'iai-magnos-studio',
-        },
-      });
-      if (!ghRes.ok) {
-        if (ghRes.status === 404) {
-          res.status(404).json({
-            error:
-              'Repositório não encontrado ou privado no GitHub. Crie o repositório no GitHub ou verifique o nome.',
-          });
-          return;
-        }
-        res.status(ghRes.status).json({
-          error: `GitHub API retornou status ${ghRes.status}.`,
+      const ghKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+      const payload = await githubRepoCache.getOrCompute(ghKey, async () => {
+        const ghRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'iai-magnos-studio',
+          },
         });
-        return;
-      }
-
-      const repoData = (await ghRes.json()) as Record<string, unknown>;
-      let rootFiles: Array<{ name: string; type: string; html_url: string }> = [];
-      try {
-        const contentsRes = await fetch(
-          `https://api.github.com/repos/${owner}/${repo}/contents`,
-          {
-            headers: {
-              Accept: 'application/vnd.github+json',
-              'User-Agent': 'iai-magnos-studio',
-            },
+        if (!ghRes.ok) {
+          if (ghRes.status === 404) {
+            throw Object.assign(
+              new Error(
+                'Repositório não encontrado ou privado no GitHub. Crie o repositório no GitHub ou verifique o nome.'
+              ),
+              { status: 404 }
+            );
           }
-        );
-        if (contentsRes.ok) {
-          const items = (await contentsRes.json()) as Array<Record<string, unknown>>;
-          if (Array.isArray(items)) {
-            rootFiles = items.slice(0, 15).map((item) => ({
-              name: String(item.name ?? ''),
-              type: String(item.type ?? 'file'),
-              html_url: String(item.html_url ?? ''),
-            }));
+          const isGhRateLimit =
+            ghRes.status === 429 ||
+            (ghRes.status === 403 && ghRes.headers.get('x-ratelimit-remaining') === '0');
+          if (isGhRateLimit) {
+            const retryAfter = ghRes.headers.get('retry-after') || '60';
+            throw Object.assign(
+              new Error(
+                `Limite de consultas à API do GitHub atingido (429). Aguarde ${retryAfter}s e tente novamente.`
+              ),
+              { status: 429 }
+            );
           }
+          throw Object.assign(new Error(`GitHub API retornou status ${ghRes.status}.`), {
+            status: ghRes.status,
+          });
         }
-      } catch {
-        // Repo may be empty
-      }
 
-      res.json({
-        fullName: repoData.full_name,
-        description: repoData.description,
-        htmlUrl: repoData.html_url,
-        defaultBranch: repoData.default_branch,
-        private: repoData.private,
-        stars: repoData.stargazers_count,
-        forks: repoData.forks_count,
-        updatedAt: repoData.updated_at,
-        rootFiles,
+        const repoData = (await ghRes.json()) as Record<string, unknown>;
+        let rootFiles: Array<{ name: string; type: string; html_url: string }> = [];
+        try {
+          const contentsRes = await fetch(
+            `https://api.github.com/repos/${owner}/${repo}/contents`,
+            {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'iai-magnos-studio',
+              },
+            }
+          );
+          if (contentsRes.ok) {
+            const items = (await contentsRes.json()) as Array<Record<string, unknown>>;
+            if (Array.isArray(items)) {
+              rootFiles = items.slice(0, 15).map((item) => ({
+                name: String(item.name ?? ''),
+                type: String(item.type ?? 'file'),
+                html_url: String(item.html_url ?? ''),
+              }));
+            }
+          }
+        } catch {
+          // Repo may be empty
+        }
+
+        return {
+          fullName: repoData.full_name,
+          description: repoData.description,
+          htmlUrl: repoData.html_url,
+          defaultBranch: repoData.default_branch,
+          private: repoData.private,
+          stars: repoData.stargazers_count,
+          forks: repoData.forks_count,
+          updatedAt: repoData.updated_at,
+          rootFiles,
+        };
       });
+
+      res.json(payload);
     } catch (err: unknown) {
+      const errObj = err as { status?: number; message?: string };
+      const status =
+        typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
       const msg =
-        err instanceof Error ? err.message : 'Erro ao consultar GitHub API.';
-      res.status(500).json({ error: msg });
+        errObj?.message || (err instanceof Error ? err.message : 'Erro ao consultar GitHub API.');
+      res.status(status).json({ error: msg });
     }
   });
 

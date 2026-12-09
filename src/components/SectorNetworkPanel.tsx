@@ -435,6 +435,7 @@ export function SectorNetworkPanel({
   };
 
   const handleGenerateDemandSummary = async () => {
+    if (isGeneratingSummary) return;
     setSummaryError(null);
     const activeFilteredForSummary = filteredRecords.filter(
       (rec) => !isDemandExpired(rec.expiresAt, nowMs)
