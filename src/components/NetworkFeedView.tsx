@@ -3,6 +3,7 @@ import {
   BookmarkPlus,
   Building2,
   Check,
+  Clock,
   Copy,
   Crosshair,
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   Plus,
   Radar,
   Radio,
+  RefreshCw,
   Search,
   Send,
   Trash2,
@@ -29,16 +31,25 @@ import {
   deletePostReply,
   publishNetworkPost,
   publishPostReply,
+  renewNetworkPostWindow,
   subscribePostReplies,
 } from '../services/networkService';
-import type {
-  ContactHubEntry,
-  NetworkPost,
-  NetworkPostKind,
-  NetworkReply,
-  NetworkSenderType,
-  UserCoordinates,
-  UserProfile,
+import {
+  clampDemandDurationHours,
+  formatDemandRemaining,
+  isDemandExpired,
+} from '../services/sectorNetworkService';
+import {
+  DEMAND_DURATION_MAX_HOURS,
+  DEMAND_DURATION_MIN_HOURS,
+  DEMAND_DURATION_PRESETS,
+  type ContactHubEntry,
+  type NetworkPost,
+  type NetworkPostKind,
+  type NetworkReply,
+  type NetworkSenderType,
+  type UserCoordinates,
+  type UserProfile,
 } from '../types';
 import type { AuthModalMode } from './AuthModal';
 
@@ -314,6 +325,7 @@ export function NetworkFeedView({
   const [regionLabel, setRegionLabel] = useState(referenceRegion);
   const [attachGps, setAttachGps] = useState(true);
   const [radiusKm, setRadiusKm] = useState(20);
+  const [durationHours, setDurationHours] = useState(48);
   const [contactChannel, setContactChannel] = useState('');
   const [externalLink, setExternalLink] = useState('');
 
@@ -330,6 +342,16 @@ export function NetworkFeedView({
   const [expandedPostId, setExpandedPostId] = useState<string | null>(null);
   const [savedHubIds, setSavedHubIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [renewHoursById, setRenewHoursById] = useState<Record<string, number>>({});
+  const [renewingPostId, setRenewingPostId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     setAuthorName((prev) => (prev.trim() ? prev : defaultDisplayName));
@@ -350,9 +372,14 @@ export function NetworkFeedView({
     onClearPrefill?.();
   }, [prefill, onClearPrefill]);
 
+  const activeRegionalPosts = useMemo(
+    () => regionalPosts.filter((post) => !isDemandExpired(post.expiresAt, nowMs)),
+    [regionalPosts, nowMs]
+  );
+
   const activeSourceList = useMemo(
-    () => (scopeFilter === 'meus' ? myPosts : regionalPosts),
-    [scopeFilter, myPosts, regionalPosts]
+    () => (scopeFilter === 'meus' ? myPosts : activeRegionalPosts),
+    [scopeFilter, myPosts, activeRegionalPosts]
   );
 
   const enrichedPosts = useMemo(() => {
@@ -396,15 +423,46 @@ export function NetworkFeedView({
   }, [activeSourceList, userLocation, scopeFilter, kindFilter, onlyWithin20Km, searchText]);
 
   const counts = useMemo(() => {
-    const grupos = regionalPosts.filter((p) => p.senderType === 'grupo_empresarial').length;
-    const pessoas = regionalPosts.filter((p) => p.senderType === 'pessoa_proxima').length;
+    const grupos = activeRegionalPosts.filter((p) => p.senderType === 'grupo_empresarial').length;
+    const pessoas = activeRegionalPosts.filter((p) => p.senderType === 'pessoa_proxima').length;
     return {
-      total: regionalPosts.length,
+      total: activeRegionalPosts.length,
       grupos,
       pessoas,
       meus: myPosts.length,
     };
-  }, [regionalPosts, myPosts]);
+  }, [activeRegionalPosts, myPosts]);
+
+  const demandExpirationPreview = useMemo(() => {
+    const safeHours = clampDemandDurationHours(durationHours);
+    try {
+      return new Date(nowMs + safeHours * 3600_000).toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }, [durationHours, nowMs]);
+
+  const handleRenewPostWindow = async (post: NetworkPost) => {
+    const targetHours = clampDemandDurationHours(
+      renewHoursById[post.id] ?? post.durationHours ?? 48
+    );
+    setRenewingPostId(post.id);
+    setPublishError(null);
+    try {
+      await renewNetworkPostWindow(post.id, targetHours);
+    } catch (err) {
+      setPublishError(
+        err instanceof Error ? err.message : 'Não foi possível renovar o prazo da demanda.'
+      );
+    } finally {
+      setRenewingPostId(null);
+    }
+  };
 
   const handlePublish = async (e: FormEvent) => {
     e.preventDefault();
@@ -433,12 +491,14 @@ export function NetworkFeedView({
         radiusKm,
         contactChannel,
         externalLink,
+        durationHours: postKind === 'demanda' ? clampDemandDurationHours(durationHours) : undefined,
       });
 
       setTitle('');
       setDescription('');
       setContactChannel('');
       setExternalLink('');
+      setDurationHours(48);
       setPublishSuccess('Lançamento publicado ao vivo na rede regional!');
       setShowComposer(false);
     } catch (err) {
@@ -838,6 +898,66 @@ export function NetworkFeedView({
               </div>
             </div>
 
+            {postKind === 'demanda' && (
+              <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <Clock className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>Permanência da Demanda na Rede (24h até 120h)</span>
+                  </div>
+                  <span className="text-[11px] font-medium text-blue-700 tabular-nums">
+                    Ativa até {demandExpirationPreview} ({durationHours}h)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {DEMAND_DURATION_PRESETS.map((presetHours) => (
+                    <button
+                      key={presetHours}
+                      type="button"
+                      onClick={() => setDurationHours(presetHours)}
+                      className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold tabular-nums transition-colors ${
+                        durationHours === presetHours
+                          ? 'border-blue-600 bg-blue-700 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {presetHours}h ({presetHours / 24}d)
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    type="range"
+                    min={DEMAND_DURATION_MIN_HOURS}
+                    max={DEMAND_DURATION_MAX_HOURS}
+                    step={1}
+                    value={durationHours}
+                    onChange={(e) =>
+                      setDurationHours(clampDemandDurationHours(Number(e.target.value)))
+                    }
+                    aria-label="Selecionar duração da demanda regional em horas (24h a 120h)"
+                    className="flex-1 min-w-[160px] accent-blue-700"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={DEMAND_DURATION_MIN_HOURS}
+                      max={DEMAND_DURATION_MAX_HOURS}
+                      value={durationHours}
+                      onChange={(e) =>
+                        setDurationHours(clampDemandDurationHours(Number(e.target.value)))
+                      }
+                      aria-label="Horas de permanência na rede regional"
+                      className="w-20 min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-center text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
+                    />
+                    <span className="text-xs text-slate-600">horas</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input
@@ -963,13 +1083,21 @@ export function NetworkFeedView({
                 const isExpanded = expandedPostId === post.id;
                 const isSaved = Boolean(savedHubIds[post.id]);
                 const within20 = distanceKm !== null && distanceKm <= 20;
+                const isExpired = isDemandExpired(post.expiresAt, nowMs);
+                const remainingLabel =
+                  post.postKind === 'demanda' || post.expiresAt
+                    ? formatDemandRemaining(post.expiresAt, post.durationHours, nowMs)
+                    : '';
+                const selectedRenewHours = clampDemandDurationHours(
+                  renewHoursById[post.id] ?? post.durationHours ?? 48
+                );
 
                 return (
                   <article
                     key={post.id}
                     className={`rounded-xl border bg-white p-4 sm:p-5 transition-colors ${
-                      post.status === 'encerrado'
-                        ? 'border-slate-200 bg-slate-50/70 opacity-85'
+                      post.status === 'encerrado' || isExpired
+                        ? 'border-slate-200 bg-slate-50/70 opacity-90'
                         : 'border-slate-200 hover:border-slate-300'
                     }`}
                   >
@@ -1015,7 +1143,7 @@ export function NetworkFeedView({
                         </div>
 
                         <h3 className="text-base font-semibold text-slate-900">{post.title}</h3>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
                           <span className="font-medium text-slate-700">
                             {post.groupName ? `${post.groupName} · ${post.authorName}` : post.authorName}
                           </span>
@@ -1026,7 +1154,27 @@ export function NetworkFeedView({
                             </>
                           )}
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{formatDateTime(post.createdAt)}</span>
+                          <span>{formatDateTime(post.createdAt)}</span>
+                          {post.durationHours && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Prazo {post.durationHours}h</span>
+                            </>
+                          )}
+                          {remainingLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  isExpired
+                                    ? 'font-semibold text-amber-800'
+                                    : 'font-medium text-emerald-700'
+                                }
+                              >
+                                {remainingLabel}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -1154,7 +1302,40 @@ export function NetworkFeedView({
                       </button>
 
                       {isMine && (
-                        <div className="ml-auto flex items-center gap-1.5">
+                        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                          {post.status === 'ativo' && (post.postKind === 'demanda' || post.expiresAt) && (
+                            <>
+                              <select
+                                value={selectedRenewHours}
+                                onChange={(e) =>
+                                  setRenewHoursById((prev) => ({
+                                    ...prev,
+                                    [post.id]: clampDemandDurationHours(Number(e.target.value)),
+                                  }))
+                                }
+                                aria-label={`Prazo de renovação para ${post.title}`}
+                                className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 tabular-nums"
+                              >
+                                {DEMAND_DURATION_PRESETS.map((h) => (
+                                  <option key={h} value={h}>
+                                    {h}h
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={renewingPostId === post.id}
+                                onClick={() => void handleRenewPostWindow(post)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                              >
+                                <RefreshCw
+                                  className={`h-3.5 w-3.5 ${renewingPostId === post.id ? 'animate-spin' : ''}`}
+                                  aria-hidden="true"
+                                />
+                                <span>Renovar</span>
+                              </button>
+                            </>
+                          )}
                           {post.status === 'ativo' && (
                             <button
                               type="button"

@@ -43,6 +43,11 @@ interface InteractionRequestBody {
     severity?: unknown;
     networkTarget?: unknown;
   };
+  atlasContext?: {
+    regionLabel?: unknown;
+    activeNodesCount?: unknown;
+    focusTopic?: unknown;
+  };
   location?: {
     latitude?: unknown;
     longitude?: unknown;
@@ -55,7 +60,7 @@ interface InteractionRequestBody {
   };
 }
 
-type ServerStructuredMode = 'padrao' | 'saude_seguranca' | 'emergencia_tje';
+type ServerStructuredMode = 'padrao' | 'atlas_maps' | 'saude_seguranca' | 'emergencia_tje';
 
 function parseExpiryTimestamp(raw: string): number {
   const trimmed = raw.trim();
@@ -188,6 +193,35 @@ function buildStructuredHealthSecurityAppendix(
   return lines.join('\n');
 }
 
+function buildAtlasMapsAppendix(ctx: InteractionRequestBody['atlasContext']): string {
+  const regionLabel =
+    typeof ctx?.regionLabel === 'string' && ctx.regionLabel.trim()
+      ? ctx.regionLabel.trim().slice(0, 120)
+      : 'região configurada / GPS atual';
+  const activeNodes =
+    typeof ctx?.activeNodesCount === 'number' && Number.isFinite(ctx.activeNodesCount)
+      ? Math.max(0, Math.round(ctx.activeNodesCount))
+      : 0;
+  const focusTopic =
+    typeof ctx?.focusTopic === 'string' && ctx.focusTopic.trim()
+      ? ctx.focusTopic.trim().slice(0, 160)
+      : '';
+
+  const lines = [
+    'IDENTIDADE OPERACIONAL — IAI ATLAS (REDE DE ACESSO AO GOOGLE MAPS):',
+    'Você está atuando como IAI Atlas, a inteligência geográfica conectada ao Google Maps da plataforma IAI Magnos.',
+    `Contexto ativo: Região "${regionLabel}" · Nós já compartilhados na Rede IAI Atlas: ${activeNodes}${
+      focusTopic ? ` · Foco da consulta: ${focusTopic}` : ''
+    }.`,
+    'Regras obrigatórias de fidelidade e utilidade:',
+    '1. Responda sempre em português do Brasil, de forma estruturada, prática e direta (zero marketing).',
+    '2. Utilize EXCLUSIVAMENTE os lugares, endereços e informações reais obtidos pela ferramenta Google Maps Grounding nesta requisição. NUNCA invente coordenadas, telefones, horários ou nomes de locais.',
+    '3. Organize os resultados sugerindo como o usuário pode formar ou ampliar a Rede de Acesso ao Google Maps (indicando pontos de acesso, corredores de rota, polos regionais ou utilidades verificadas) para abrir direto no Google Maps ou fixar no Mapa GPS interativo.',
+    '4. Quando o usuário solicitar uma rota ou corredor entre áreas, destaque referências viárias reais e oriente o usuário a usar os botões "Ver no Mapa" ou "Registrar na Rede Atlas" nos links verificados retornados abaixo da resposta.',
+  ];
+  return lines.join('\n');
+}
+
 interface FormattedStep {
   type: string;
   summary?: string;
@@ -202,6 +236,7 @@ interface GroundingLink {
   title: string;
   uri: string;
   source: 'maps' | 'web';
+  placeId?: string;
   snippets?: string[];
 }
 
@@ -370,6 +405,7 @@ function extractGroundingLinks(chunks: unknown): GroundingLink[] {
         title: typeof maps.title === 'string' && maps.title.trim() ? maps.title : 'Ver no Google Maps',
         uri: maps.uri,
         source: 'maps',
+        placeId: typeof maps.placeId === 'string' && maps.placeId.trim() ? maps.placeId.trim() : undefined,
         snippets: snippets.length > 0 ? snippets : undefined,
       });
       continue;
@@ -433,7 +469,6 @@ async function startServer() {
       }
 
       const ai = getGenAIClient();
-      const useGoogleMaps = Boolean(body.tools?.googleMaps);
       const thinkingLevel =
         typeof body.thinkingLevel === 'string' && VALID_THINKING_LEVELS.has(body.thinkingLevel)
           ? body.thinkingLevel
@@ -444,7 +479,11 @@ async function startServer() {
           ? 'emergencia_tje'
           : body.structuredMode === 'saude_seguranca'
           ? 'saude_seguranca'
+          : body.structuredMode === 'atlas_maps'
+          ? 'atlas_maps'
           : 'padrao';
+
+      const useGoogleMaps = requestedMode === 'atlas_maps' || Boolean(body.tools?.googleMaps);
 
       const requestedDomain =
         typeof body.healthSecurityContext?.domain === 'string'
@@ -465,11 +504,14 @@ async function startServer() {
         return;
       }
 
-      const structuredAppendix = buildStructuredHealthSecurityAppendix(
-        requestedMode,
-        tjeCheck,
-        body.healthSecurityContext
-      );
+      const structuredAppendix =
+        requestedMode === 'atlas_maps'
+          ? buildAtlasMapsAppendix(body.atlasContext)
+          : buildStructuredHealthSecurityAppendix(
+              requestedMode,
+              tjeCheck,
+              body.healthSecurityContext
+            );
       const baseSystemInstruction =
         typeof body.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
       const effectiveSystemInstruction = [baseSystemInstruction, structuredAppendix]
@@ -831,6 +873,12 @@ async function startServer() {
                 : 'contato_direto',
             itemOrActivity:
               typeof r.itemOrActivity === 'string' ? r.itemOrActivity.trim().slice(0, 400) : '',
+            strengtheningGoal:
+              typeof r.strengtheningGoal === 'string' ? r.strengtheningGoal.trim().slice(0, 160) : '',
+            durationHours:
+              typeof r.durationHours === 'number' && Number.isFinite(r.durationHours)
+                ? Math.min(120, Math.max(24, Math.round(r.durationHours)))
+                : undefined,
             isUrgent: Boolean(r.isUrgent),
             contactPhone: typeof r.contactPhone === 'string' ? r.contactPhone.trim().slice(0, 40) : '',
             contactChannel: typeof r.contactChannel === 'string' ? r.contactChannel.trim().slice(0, 100) : '',
@@ -874,9 +922,11 @@ async function startServer() {
       const recordsText = sanitized
         .map((r, idx) => {
           const contactParts = [r.contactPhone, r.contactChannel].filter(Boolean).join(' | ');
-          return `${idx + 1}. [${r.recordType.toUpperCase()}${r.isUrgent ? ' · URGÊNCIA' : ''}] ${r.entityName}${
+          const windowPart = r.durationHours ? ` · Prazo ${r.durationHours}h` : '';
+          const goalPart = r.strengtheningGoal ? ` — Fortalecimento: ${r.strengtheningGoal}` : '';
+          return `${idx + 1}. [${r.recordType.toUpperCase()}${r.isUrgent ? ' · URGÊNCIA' : ''}${windowPart}] ${r.entityName}${
             r.regionLabel ? ` (${r.regionLabel})` : ''
-          } — Necessidade/Dados: ${r.itemOrActivity}${
+          } — Necessidade/Dados: ${r.itemOrActivity}${goalPart}${
             contactParts ? ` — Contato direto: ${contactParts}` : ''
           }`;
         })

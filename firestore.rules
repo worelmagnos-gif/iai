@@ -168,7 +168,7 @@ service cloud.firestore {
 
     function isValidNetworkPost(data) {
       return data.keys().hasAll(['authorId', 'authorName', 'senderType', 'postKind', 'category', 'title', 'description', 'radiusKm', 'visibility', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorName', 'senderType', 'groupName', 'postKind', 'category', 'title', 'description', 'regionLabel', 'latitude', 'longitude', 'radiusKm', 'contactChannel', 'externalLink', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'senderType', 'groupName', 'postKind', 'category', 'title', 'description', 'regionLabel', 'latitude', 'longitude', 'radiusKm', 'contactChannel', 'externalLink', 'durationHours', 'expiresAt', 'visibility', 'status', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
         && data.senderType is string && data.senderType in ['grupo_empresarial', 'pessoa_proxima']
@@ -183,6 +183,8 @@ service cloud.firestore {
         && data.radiusKm is number && data.radiusKm >= 1 && data.radiusKm <= 50
         && (!('contactChannel' in data) || (data.contactChannel is string && data.contactChannel.size() <= 80))
         && (!('externalLink' in data) || (data.externalLink is string && data.externalLink.size() <= 300 && data.externalLink.matches('^https://.*')))
+        && (!('durationHours' in data) || (data.durationHours is number && data.durationHours >= 24 && data.durationHours <= 120))
+        && (!('expiresAt' in data) || data.expiresAt is timestamp)
         && data.visibility is string && data.visibility == 'rede_regional'
         && data.status is string && data.status in ['ativo', 'encerrado']
         && data.createdAt is timestamp
@@ -223,7 +225,7 @@ service cloud.firestore {
 
     function isValidSectorRecord(data) {
       return data.keys().hasAll(['networkId', 'authorId', 'authorName', 'entityName', 'ramo', 'setor', 'recordType', 'itemOrActivity', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['networkId', 'authorId', 'authorName', 'entityName', 'ramo', 'setor', 'recordType', 'itemOrActivity', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['networkId', 'authorId', 'authorName', 'entityName', 'ramo', 'setor', 'recordType', 'itemOrActivity', 'strengtheningGoal', 'durationHours', 'expiresAt', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'policyMode', 'visibility', 'status', 'createdAt', 'updatedAt'])
         && data.networkId is string && isValidId(data.networkId)
         && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
@@ -232,6 +234,9 @@ service cloud.firestore {
         && data.setor is string && data.setor.size() >= 2 && data.setor.size() <= 60
         && data.recordType is string && data.recordType in ['demanda', 'capacidade', 'contato_direto']
         && data.itemOrActivity is string && data.itemOrActivity.size() >= 3 && data.itemOrActivity.size() <= 600
+        && (!('strengtheningGoal' in data) || (data.strengtheningGoal is string && data.strengtheningGoal.size() <= 160))
+        && (!('durationHours' in data) || (data.durationHours is number && data.durationHours >= 24 && data.durationHours <= 120))
+        && (!('expiresAt' in data) || data.expiresAt is timestamp)
         && (!('isUrgent' in data) || data.isUrgent is bool)
         && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
         && (!('contactChannel' in data) || (data.contactChannel is string && data.contactChannel.size() <= 120))
@@ -241,6 +246,27 @@ service cloud.firestore {
         && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
         && data.policyMode is string && data.policyMode == 'apenas_contato'
         && data.visibility is string && data.visibility == 'rede_setorial'
+        && data.status is string && data.status in ['ativo', 'encerrado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAtlasAccessNode(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'title', 'nodeKind', 'accessCategory', 'notes', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'nodeKind', 'accessCategory', 'queryContext', 'googleMapsUri', 'placeId', 'regionLabel', 'latitude', 'longitude', 'notes', 'visibility', 'status', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.nodeKind is string && data.nodeKind in ['ponto_acesso', 'corredor_rota', 'polo_regional', 'utilidade_atlas']
+        && data.accessCategory is string && data.accessCategory.size() >= 2 && data.accessCategory.size() <= 60
+        && (!('queryContext' in data) || (data.queryContext is string && data.queryContext.size() <= 240))
+        && (!('googleMapsUri' in data) || (data.googleMapsUri is string && data.googleMapsUri.size() <= 500 && data.googleMapsUri.matches('^https://.*')))
+        && (!('placeId' in data) || (data.placeId is string && data.placeId.size() <= 200))
+        && (!('regionLabel' in data) || (data.regionLabel is string && data.regionLabel.size() <= 120))
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.notes is string && data.notes.size() >= 3 && data.notes.size() <= 600
+        && data.visibility is string && data.visibility == 'rede_atlas'
         && data.status is string && data.status in ['ativo', 'encerrado']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -421,7 +447,12 @@ service cloud.firestore {
         && isValidNetworkPost(incoming())
         && incoming().status == 'ativo'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('expiresAt' in incoming()) || (
+          'durationHours' in incoming()
+          && incoming().expiresAt >= request.time + duration.value(23, 'h')
+          && incoming().expiresAt <= request.time + duration.value(121, 'h')
+        ));
       allow update: if isSignedIn()
         && isValidId(postId)
         && isValidNetworkPost(incoming())
@@ -434,7 +465,15 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'regionLabel', 'contactChannel', 'externalLink', 'radiusKm', 'updatedAt']))
+          || (
+            incoming().status == 'ativo'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'regionLabel', 'contactChannel', 'externalLink', 'radiusKm', 'durationHours', 'expiresAt', 'updatedAt'])
+            && (!('expiresAt' in incoming().diff(existing()).affectedKeys()) || (
+              'durationHours' in incoming()
+              && incoming().expiresAt >= request.time + duration.value(23, 'h')
+              && incoming().expiresAt <= request.time + duration.value(121, 'h')
+            ))
+          )
         );
       allow delete: if isSignedIn()
         && isValidId(postId)
@@ -507,6 +546,12 @@ service cloud.firestore {
         && incoming().status == 'ativo'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && (incoming().recordType != 'demanda' || ('durationHours' in incoming() && 'expiresAt' in incoming()))
+        && (!('expiresAt' in incoming()) || (
+          'durationHours' in incoming()
+          && incoming().expiresAt >= request.time + duration.value(23, 'h')
+          && incoming().expiresAt <= request.time + duration.value(121, 'h')
+        ))
         && exists(/databases/$(database)/documents/sector_networks/$(incoming().networkId))
         && get(/databases/$(database)/documents/sector_networks/$(incoming().networkId)).data.status == 'ativa';
       allow update: if isSignedIn()
@@ -522,10 +567,49 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['entityName', 'recordType', 'itemOrActivity', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'updatedAt']))
+          || (
+            incoming().status == 'ativo'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['entityName', 'recordType', 'itemOrActivity', 'strengtheningGoal', 'durationHours', 'expiresAt', 'isUrgent', 'contactPhone', 'contactChannel', 'websiteOrMap', 'regionLabel', 'latitude', 'longitude', 'updatedAt'])
+            && (!('expiresAt' in incoming().diff(existing()).affectedKeys()) || (
+              'durationHours' in incoming()
+              && incoming().expiresAt >= request.time + duration.value(23, 'h')
+              && incoming().expiresAt <= request.time + duration.value(121, 'h')
+            ))
+          )
         );
       allow delete: if isSignedIn()
         && isValidId(recordId)
+        && resource.data.authorId == request.auth.uid;
+    }
+
+    match /atlas_map_nodes/{nodeId} {
+      allow get: if isSignedIn()
+        && isValidId(nodeId)
+        && (resource.data.visibility == 'rede_atlas' || resource.data.authorId == request.auth.uid);
+      allow list: if isSignedIn()
+        && ((resource.data.visibility == 'rede_atlas' && resource.data.status == 'ativo')
+            || resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(nodeId)
+        && isValidAtlasAccessNode(incoming())
+        && incoming().status == 'ativo'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(nodeId)
+        && isValidAtlasAccessNode(incoming())
+        && existing().authorId == request.auth.uid
+        && existing().status == 'ativo'
+        && incoming().authorId == existing().authorId
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'encerrado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (incoming().status == 'ativo' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'nodeKind', 'accessCategory', 'queryContext', 'googleMapsUri', 'placeId', 'regionLabel', 'latitude', 'longitude', 'notes', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(nodeId)
         && resource.data.authorId == request.auth.uid;
     }
   }

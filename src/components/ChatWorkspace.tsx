@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Compass,
   Copy,
   ExternalLink,
   Globe,
@@ -18,11 +19,14 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { AtlasMapsNetworkPanel } from './AtlasMapsNetworkPanel';
 import {
   StructuredHealthSecurityPanel,
   type StructuredProtocolSubmitPayload,
 } from './StructuredHealthSecurityPanel';
+import type { PublishAtlasNodeInput } from '../services/atlasNetworkService';
 import type {
+  AtlasAccessNode,
   ChatMessage,
   ContactHubEntry,
   EmergencyProtocolRecord,
@@ -73,6 +77,17 @@ interface ChatWorkspaceProps {
   onUpdateProtocolStatus: (id: string, status: EmergencyProtocolRecord['status']) => void;
   onDeleteProtocol: (id: string) => void;
   onOpenGpsEmergencySearch?: (query: string, categoryId?: string) => void;
+  authUid?: string | null;
+  atlasNodes?: AtlasAccessNode[];
+  onAskAtlas?: (prompt: string) => void;
+  onPublishAtlasNode?: (
+    input: Omit<PublishAtlasNodeInput, 'authorId' | 'authorName'>
+  ) => Promise<void>;
+  onCloseAtlasNode?: (nodeId: string) => void;
+  onDeleteAtlasNode?: (nodeId: string) => void;
+  onFocusAtlasNodeOnMap?: (node: AtlasAccessNode) => void;
+  onOpenAtlasWorkspace?: () => void;
+  onOpenGpsMap?: () => void;
 }
 
 const THINKING_OPTIONS: Array<{ value: ThinkingLevelOption; label: string }> = [
@@ -97,10 +112,12 @@ function GroundingLinksList({
   links,
   region,
   onSaveLinkToHub,
+  onOpenInGpsMap,
 }: {
   links: GroundingLink[];
   region: string;
   onSaveLinkToHub: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
+  onOpenInGpsMap?: (query: string) => void;
 }) {
   const [savedUris, setSavedUris] = useState<Record<string, boolean>>({});
   if (!links || links.length === 0) return null;
@@ -145,24 +162,37 @@ function GroundingLinksList({
                 <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
               </a>
 
-              <button
-                type="button"
-                onClick={() => handleSave(link)}
-                disabled={Boolean(savedUris[link.uri])}
-                className="inline-flex min-h-[28px] items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:text-emerald-700 disabled:border-emerald-200 disabled:bg-emerald-50 shrink-0"
-              >
-                {savedUris[link.uri] ? (
-                  <>
-                    <Check className="h-3 w-3" aria-hidden="true" />
-                    <span>Salvo no Hub</span>
-                  </>
-                ) : (
-                  <>
-                    <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
-                    <span>Salvar no Hub</span>
-                  </>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {link.source === 'maps' && onOpenInGpsMap && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInGpsMap(link.title)}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100 shrink-0"
+                  >
+                    <Compass className="h-3 w-3" aria-hidden="true" />
+                    <span>Ver no Mapa</span>
+                  </button>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSave(link)}
+                  disabled={Boolean(savedUris[link.uri])}
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:text-emerald-700 disabled:border-emerald-200 disabled:bg-emerald-50 shrink-0"
+                >
+                  {savedUris[link.uri] ? (
+                    <>
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Salvo no Hub</span>
+                    </>
+                  ) : (
+                    <>
+                      <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
+                      <span>Salvar no Hub</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
             {link.snippets && link.snippets.length > 0 && (
               <p className="mt-1 text-slate-600 leading-relaxed">{link.snippets[0]}</p>
@@ -309,6 +339,17 @@ export function ChatWorkspace({
   onUpdateProtocolStatus,
   onDeleteProtocol,
   onOpenGpsEmergencySearch,
+  onRequestLocation,
+  isLocating,
+  authUid = null,
+  atlasNodes = [],
+  onAskAtlas,
+  onPublishAtlasNode,
+  onCloseAtlasNode,
+  onDeleteAtlasNode,
+  onFocusAtlasNodeOnMap,
+  onOpenAtlasWorkspace,
+  onOpenGpsMap,
 }: ChatWorkspaceProps) {
   const isMobileSurface = activeSurface === 'mobile';
   const [input, setInput] = useState('');
@@ -371,6 +412,34 @@ export function ChatWorkspace({
               }`}
             >
               {isMobileSurface ? 'Padrão' : 'Conversa Padrão'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onChangeStructuredMode('atlas_maps');
+                if (!persona.tools.googleMaps) {
+                  onUpdatePersona((prev) => ({
+                    ...prev,
+                    tools: {
+                      googleMaps: true,
+                      codeExecution: false,
+                      googleSearch: false,
+                      urlContext: false,
+                    },
+                  }));
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+              } ${
+                structuredMode === 'atlas_maps'
+                  ? 'border-indigo-700 bg-indigo-700 text-white'
+                  : 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100'
+              }`}
+            >
+              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isMobileSurface ? 'IAI Atlas' : 'IAI Atlas (Maps)'}</span>
             </button>
 
             <button
@@ -444,7 +513,32 @@ export function ChatWorkspace({
         }`}
       >
         <div className="mx-auto max-w-3xl">
-          {structuredMode !== 'padrao' && (
+          {structuredMode === 'atlas_maps' && onPublishAtlasNode && onFocusAtlasNodeOnMap && (
+            <AtlasMapsNetworkPanel
+              variant="embedded"
+              activeSurface={activeSurface}
+              authUid={authUid}
+              authorName={persona.userName || 'Participante'}
+              referenceRegion={persona.referenceRegion}
+              detectedRegionLabel={detectedRegionLabel}
+              userLocation={userLocation}
+              isLocating={isLocating}
+              atlasNodes={atlasNodes}
+              messages={messages}
+              isLoading={isLoading}
+              onRequestLocation={() => onRequestLocation?.()}
+              onAskAtlas={(prompt) => (onAskAtlas ? onAskAtlas(prompt) : onSendMessage(prompt))}
+              onPublishNode={onPublishAtlasNode}
+              onCloseNode={(id) => onCloseAtlasNode?.(id)}
+              onDeleteNode={(id) => onDeleteAtlasNode?.(id)}
+              onFocusNodeOnMap={onFocusAtlasNodeOnMap}
+              onOpenGpsQuery={(q) => onOpenGpsEmergencySearch?.(q)}
+              onSaveLinkToHub={onSaveLinkToHub}
+              onOpenAtlasWorkspace={onOpenAtlasWorkspace}
+              onOpenGpsMap={onOpenGpsMap}
+            />
+          )}
+          {(structuredMode === 'saude_seguranca' || structuredMode === 'emergencia_tje') && (
             <StructuredHealthSecurityPanel
               structuredMode={structuredMode}
               activeTjeAuth={activeTjeAuth}
@@ -561,6 +655,11 @@ export function ChatWorkspace({
                           links={msg.groundingLinks}
                           region={persona.referenceRegion}
                           onSaveLinkToHub={onSaveLinkToHub}
+                          onOpenInGpsMap={
+                            onOpenGpsEmergencySearch
+                              ? (q) => onOpenGpsEmergencySearch(q)
+                              : undefined
+                          }
                         />
                       )}
 

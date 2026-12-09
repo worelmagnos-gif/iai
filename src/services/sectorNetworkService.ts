@@ -13,12 +13,60 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
-import type {
-  SectorDemandSummaryResponse,
-  SectorNetwork,
-  SectorRecord,
-  SectorRecordType,
+import {
+  DEMAND_DURATION_MAX_HOURS,
+  DEMAND_DURATION_MIN_HOURS,
+  type SectorDemandSummaryResponse,
+  type SectorNetwork,
+  type SectorRecord,
+  type SectorRecordType,
 } from '../types';
+
+export const STRENGTHENING_GOAL_PRESETS = [
+  'Fortalecimento de suprimentos da área',
+  'Cobertura operacional regional',
+  'Compartilhamento de capacidade técnica',
+  'Prontidão saúde e segurança integrada',
+] as const;
+
+export function clampDemandDurationHours(hours?: number): number {
+  if (typeof hours !== 'number' || !Number.isFinite(hours)) {
+    return 48;
+  }
+  return Math.min(DEMAND_DURATION_MAX_HOURS, Math.max(DEMAND_DURATION_MIN_HOURS, Math.round(hours)));
+}
+
+export function isDemandExpired(expiresAt?: string, nowMs: number = Date.now()): boolean {
+  if (!expiresAt) return false;
+  const parsed = Date.parse(expiresAt);
+  if (Number.isNaN(parsed)) return false;
+  return parsed <= nowMs;
+}
+
+export function formatDemandRemaining(
+  expiresAt?: string,
+  durationHours?: number,
+  nowMs: number = Date.now()
+): string {
+  if (!expiresAt) {
+    return durationHours ? `Prazo ${durationHours}h` : '';
+  }
+  const parsed = Date.parse(expiresAt);
+  if (Number.isNaN(parsed)) {
+    return durationHours ? `Prazo ${durationHours}h` : '';
+  }
+  const diffMs = parsed - nowMs;
+  if (diffMs <= 0) {
+    return `Expirada (${durationHours ?? DEMAND_DURATION_MIN_HOURS}h)`;
+  }
+  const totalMins = Math.ceil(diffMs / 60000);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours >= 1) {
+    return mins > 0 ? `Restam ${hours}h ${mins}min` : `Restam ${hours}h`;
+  }
+  return `Restam ${mins}min`;
+}
 
 function timestampToIso(value: unknown): string {
   if (value instanceof Timestamp) {
@@ -105,6 +153,15 @@ function mapDocToSectorRecord(id: string, d: Record<string, unknown>): SectorRec
     setor: String(d.setor ?? 'Operacional'),
     recordType,
     itemOrActivity: String(d.itemOrActivity ?? ''),
+    strengtheningGoal:
+      typeof d.strengtheningGoal === 'string' && d.strengtheningGoal.trim().length > 0
+        ? d.strengtheningGoal
+        : undefined,
+    durationHours:
+      typeof d.durationHours === 'number' && Number.isFinite(d.durationHours)
+        ? d.durationHours
+        : undefined,
+    expiresAt: d.expiresAt ? timestampToIso(d.expiresAt) : undefined,
     isUrgent: Boolean(d.isUrgent),
     contactPhone: typeof d.contactPhone === 'string' ? d.contactPhone : undefined,
     contactChannel: typeof d.contactChannel === 'string' ? d.contactChannel : undefined,
@@ -293,6 +350,8 @@ export interface CreateSectorRecordInput {
   setor: string;
   recordType: SectorRecordType;
   itemOrActivity: string;
+  strengtheningGoal?: string;
+  durationHours?: number;
   isUrgent?: boolean;
   contactPhone?: string;
   contactChannel?: string;
@@ -308,6 +367,7 @@ export async function createSectorRecord(input: CreateSectorRecordInput): Promis
   const cleanRamo = input.ramo.trim().slice(0, 60);
   const cleanSetor = input.setor.trim().slice(0, 60);
   const cleanItem = input.itemOrActivity.trim().slice(0, 600);
+  const cleanGoal = input.strengtheningGoal?.trim().slice(0, 160) ?? '';
   const cleanPhone = input.contactPhone?.trim().slice(0, 40) ?? '';
   const cleanChannel = input.contactChannel?.trim().slice(0, 120) ?? '';
   const cleanWeb = input.websiteOrMap?.trim().slice(0, 300) ?? '';
@@ -325,8 +385,14 @@ export async function createSectorRecord(input: CreateSectorRecordInput): Promis
   if (cleanWeb && !cleanWeb.startsWith('https://')) {
     throw new Error('O link opcional deve começar com https://');
   }
+  if (
+    typeof input.durationHours === 'number' &&
+    (input.durationHours < DEMAND_DURATION_MIN_HOURS || input.durationHours > DEMAND_DURATION_MAX_HOURS)
+  ) {
+    throw new Error('O prazo da demanda na rede deve ficar entre 24h e 120h.');
+  }
 
-  const policyCheck = validateContactOnlyPolicy([cleanEntity, cleanItem, cleanChannel]);
+  const policyCheck = validateContactOnlyPolicy([cleanEntity, cleanItem, cleanGoal, cleanChannel]);
   if (!policyCheck.valid) {
     throw new Error(
       `Política Apenas Contato: termo promocional detectado ("${policyCheck.matchedTerm}"). Remova linguagem de marketing.`
@@ -352,6 +418,12 @@ export async function createSectorRecord(input: CreateSectorRecordInput): Promis
     updatedAt: serverTimestamp(),
   };
 
+  if (cleanGoal) payload.strengtheningGoal = cleanGoal;
+  if (input.recordType === 'demanda' || typeof input.durationHours === 'number') {
+    const safeHours = clampDemandDurationHours(input.durationHours ?? 48);
+    payload.durationHours = safeHours;
+    payload.expiresAt = Timestamp.fromMillis(Date.now() + safeHours * 3600_000);
+  }
   if (cleanPhone) payload.contactPhone = cleanPhone;
   if (cleanChannel) payload.contactChannel = cleanChannel;
   if (cleanWeb) payload.websiteOrMap = cleanWeb;
@@ -375,6 +447,23 @@ export async function createSectorRecord(input: CreateSectorRecordInput): Promis
     return recordId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function renewSectorRecordWindow(recordId: string, durationHours: number): Promise<void> {
+  if (durationHours < DEMAND_DURATION_MIN_HOURS || durationHours > DEMAND_DURATION_MAX_HOURS) {
+    throw new Error('O prazo da demanda na rede deve ficar entre 24h e 120h.');
+  }
+  const safeHours = clampDemandDurationHours(durationHours);
+  const path = `sector_records/${recordId}`;
+  try {
+    await updateDoc(doc(db, 'sector_records', recordId), {
+      durationHours: safeHours,
+      expiresAt: Timestamp.fromMillis(Date.now() + safeHours * 3600_000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -418,6 +507,8 @@ export async function requestSectorDemandSummary(params: {
         entityName: r.entityName,
         recordType: r.recordType,
         itemOrActivity: r.itemOrActivity,
+        strengtheningGoal: r.strengtheningGoal,
+        durationHours: r.durationHours,
         isUrgent: Boolean(r.isUrgent),
         contactPhone: r.contactPhone,
         contactChannel: r.contactChannel,

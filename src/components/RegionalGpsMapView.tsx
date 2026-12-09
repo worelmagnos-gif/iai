@@ -58,7 +58,11 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { buildVerifiedGoogleMapsUrl } from '../services/atlasNetworkService';
+import { formatDemandRemaining, isDemandExpired } from '../services/sectorNetworkService';
 import type {
+  AtlasAccessNode,
+  AtlasNodeKind,
   ContactHubEntry,
   NetworkPost,
   SectorNetwork,
@@ -151,6 +155,22 @@ interface RegionalGpsMapViewProps {
   onUpdateCoordinates: (coords: UserCoordinates) => void;
   onAddContact: (entry: Omit<ContactHubEntry, 'id' | 'createdAt'>) => void;
   onAskInChat: (prompt: string) => void;
+  atlasNodes?: AtlasAccessNode[];
+  focusedAtlasNode?: AtlasAccessNode | null;
+  onClearFocusedAtlasNode?: () => void;
+  onOpenAtlasWorkspace?: () => void;
+  onAskAtlas?: (prompt: string) => void;
+  onPublishPlaceToAtlas?: (input: {
+    title: string;
+    nodeKind: AtlasNodeKind;
+    accessCategory: string;
+    googleMapsUri?: string;
+    placeId?: string;
+    regionLabel?: string;
+    latitude: number;
+    longitude: number;
+    notes: string;
+  }) => Promise<void>;
 }
 
 const NEARBY_CATEGORIES: Array<{
@@ -693,6 +713,12 @@ function RegionalGpsInner({
   onUpdateCoordinates,
   onAddContact,
   onAskInChat,
+  atlasNodes = [],
+  focusedAtlasNode,
+  onClearFocusedAtlasNode,
+  onOpenAtlasWorkspace,
+  onAskAtlas,
+  onPublishPlaceToAtlas,
 }: RegionalGpsMapViewProps) {
   const isMobileSurface = activeSurface === 'mobile';
   const [sitePanelCollapsed, setSitePanelCollapsed] = useState(false);
@@ -747,10 +773,14 @@ function RegionalGpsInner({
   const [selectedUrgentPin, setSelectedUrgentPin] = useState<
     (UrgentItem & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
   >(null);
+  const [selectedAtlasNode, setSelectedAtlasNode] = useState<
+    (AtlasAccessNode & { distanceKm: number; location: google.maps.LatLngLiteral }) | null
+  >(null);
   const [showSectorLayer, setShowSectorLayer] = useState(true);
   const [sectorRamoFilter, setSectorRamoFilter] = useState<string>('todos');
   const [sectorNetworkIdFilter, setSectorNetworkIdFilter] = useState<string>('all');
   const [showUrgencyLayer, setShowUrgencyLayer] = useState(true);
+  const [showAtlasLayer, setShowAtlasLayer] = useState(true);
   const [showCurrentLocationInfo, setShowCurrentLocationInfo] = useState(false);
   const [markerElements, setMarkerElements] = useState<
     Record<string, google.maps.marker.AdvancedMarkerElement>
@@ -758,6 +788,7 @@ function RegionalGpsInner({
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [savedHubIds, setSavedHubIds] = useState<Record<string, boolean>>({});
+  const [atlasSavedIds, setAtlasSavedIds] = useState<Record<string, boolean>>({});
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
 
   // Routes API state
@@ -776,12 +807,23 @@ function RegionalGpsInner({
   const lastSearchKeyRef = useRef<string | null>(null);
   const activeSearchSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
+  const markerRefCallbacksRef = useRef<
+    Map<string, (el: google.maps.marker.AdvancedMarkerElement | null) => void>
+  >(new Map());
   const onUpdateCoordinatesRef = useRef(onUpdateCoordinates);
   onUpdateCoordinatesRef.current = onUpdateCoordinates;
   const onClearRequestedCategoryRef = useRef(onClearRequestedCategory);
   onClearRequestedCategoryRef.current = onClearRequestedCategory;
   const onClearRequestedSearchQueryRef = useRef(onClearRequestedSearchQuery);
   onClearRequestedSearchQueryRef.current = onClearRequestedSearchQuery;
+  const onClearFocusedNetworkPostRef = useRef(onClearFocusedNetworkPost);
+  onClearFocusedNetworkPostRef.current = onClearFocusedNetworkPost;
+  const onClearRequestedSectorFilterRef = useRef(onClearRequestedSectorFilter);
+  onClearRequestedSectorFilterRef.current = onClearRequestedSectorFilter;
+  const onClearFocusedUrgentItemRef = useRef(onClearFocusedUrgentItem);
+  onClearFocusedUrgentItemRef.current = onClearFocusedUrgentItem;
+  const onClearFocusedAtlasNodeRef = useRef(onClearFocusedAtlasNode);
+  onClearFocusedAtlasNodeRef.current = onClearFocusedAtlasNode;
 
   const radiusMeters = radiusKm * 1000;
 
@@ -803,11 +845,21 @@ function RegionalGpsInner({
     return `https://www.google.com/maps/search/?api=1&query=${targetPoint.lat},${targetPoint.lng}`;
   }, [currentGpsLatLng, anchor]);
 
+  const [demandClockMs, setDemandClockMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setDemandClockMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const nearbyNetworkPosts = useMemo(() => {
     return networkPosts
       .filter(
         (post) =>
           post.status === 'ativo' &&
+          !isDemandExpired(post.expiresAt, demandClockMs) &&
           typeof post.latitude === 'number' &&
           typeof post.longitude === 'number'
       )
@@ -817,7 +869,7 @@ function RegionalGpsInner({
         return { ...post, location, distanceKm };
       })
       .filter((post) => post.distanceKm <= radiusKm + 0.5);
-  }, [networkPosts, anchor, radiusKm]);
+  }, [networkPosts, demandClockMs, anchor, radiusKm]);
 
   useEffect(() => {
     if (
@@ -838,15 +890,16 @@ function RegionalGpsInner({
         map.panTo(location);
         map.setZoom(14);
       }
-      onClearFocusedNetworkPost?.();
+      onClearFocusedNetworkPostRef.current?.();
     }
-  }, [focusedNetworkPost, anchor, map, onClearFocusedNetworkPost]);
+  }, [focusedNetworkPost, anchor, map]);
 
   const mapSectorRecords = useMemo(() => {
     if (!showSectorLayer) return [];
     return sectorRecords
       .filter((rec) => {
         if (rec.status !== 'ativo') return false;
+        if (isDemandExpired(rec.expiresAt, demandClockMs)) return false;
         if (typeof rec.latitude !== 'number' || typeof rec.longitude !== 'number') return false;
         if (sectorNetworkIdFilter !== 'all' && rec.networkId !== sectorNetworkIdFilter) {
           return false;
@@ -861,7 +914,7 @@ function RegionalGpsInner({
         const distanceKm = haversineDistanceKm(anchor, location);
         return { ...rec, location, distanceKm };
       });
-  }, [sectorRecords, showSectorLayer, sectorNetworkIdFilter, sectorRamoFilter, anchor]);
+  }, [sectorRecords, demandClockMs, showSectorLayer, sectorNetworkIdFilter, sectorRamoFilter, anchor]);
 
   const mapOpenUrgentItems = useMemo(() => {
     if (!showUrgencyLayer) return [];
@@ -902,6 +955,7 @@ function RegionalGpsInner({
       const firstMatch = sectorRecords.find(
         (r) =>
           r.status === 'ativo' &&
+          !isDemandExpired(r.expiresAt) &&
           typeof r.latitude === 'number' &&
           typeof r.longitude === 'number' &&
           (!requestedSectorFilter.networkId || r.networkId === requestedSectorFilter.networkId) &&
@@ -914,8 +968,24 @@ function RegionalGpsInner({
         map?.panTo(location);
       }
     }
-    onClearRequestedSectorFilter?.();
-  }, [requestedSectorFilter, sectorRecords, anchor, map, onClearRequestedSectorFilter]);
+    onClearRequestedSectorFilterRef.current?.();
+  }, [requestedSectorFilter, sectorRecords, anchor, map]);
+
+  const mapAtlasNodes = useMemo(() => {
+    if (!showAtlasLayer) return [];
+    return atlasNodes
+      .filter(
+        (node) =>
+          node.status === 'ativo' &&
+          typeof node.latitude === 'number' &&
+          typeof node.longitude === 'number'
+      )
+      .map((node) => {
+        const location = { lat: node.latitude!, lng: node.longitude! };
+        const distanceKm = haversineDistanceKm(anchor, location);
+        return { ...node, location, distanceKm };
+      });
+  }, [atlasNodes, showAtlasLayer, anchor]);
 
   useEffect(() => {
     if (!focusedUrgentItem) return;
@@ -932,26 +1002,50 @@ function RegionalGpsInner({
       setSelectedPlace(null);
       setSelectedNetworkPost(null);
       setSelectedSectorRecord(null);
+      setSelectedAtlasNode(null);
       setSelectedUrgentPin({ ...focusedUrgentItem, location, distanceKm });
       map?.panTo(location);
       map?.setZoom(14);
     }
-    onClearFocusedUrgentItem?.();
-  }, [focusedUrgentItem, anchor, map, onClearFocusedUrgentItem]);
+    onClearFocusedUrgentItemRef.current?.();
+  }, [focusedUrgentItem, anchor, map]);
+
+  useEffect(() => {
+    if (!focusedAtlasNode) return;
+    setShowAtlasLayer(true);
+    if (
+      typeof focusedAtlasNode.latitude === 'number' &&
+      typeof focusedAtlasNode.longitude === 'number'
+    ) {
+      const location = {
+        lat: focusedAtlasNode.latitude,
+        lng: focusedAtlasNode.longitude,
+      };
+      const distanceKm = haversineDistanceKm(anchor, location);
+      setSelectedPlace(null);
+      setSelectedNetworkPost(null);
+      setSelectedSectorRecord(null);
+      setSelectedUrgentPin(null);
+      setSelectedAtlasNode({ ...focusedAtlasNode, location, distanceKm });
+      map?.panTo(location);
+      map?.setZoom(14);
+    }
+    onClearFocusedAtlasNodeRef.current?.();
+  }, [focusedAtlasNode, anchor, map]);
 
   // Sync userLocation when obtained or updated by shared live tracking
   useEffect(() => {
     if (!userLocation) return;
     const next = { lat: userLocation.latitude, lng: userLocation.longitude };
     if (!hasAnchoredToGps) {
-      setAnchor(next);
+      setAnchor((prev) => (prev.lat === next.lat && prev.lng === next.lng ? prev : next));
       setHasAnchoredToGps(true);
       if (map) {
         map.panTo(next);
         map.setZoom(11);
       }
     } else if (isControlledWatch && watchEnabled) {
-      setAnchor(next);
+      setAnchor((prev) => (prev.lat === next.lat && prev.lng === next.lng ? prev : next));
     }
   }, [userLocation, hasAnchoredToGps, map, isControlledWatch, watchEnabled]);
 
@@ -1028,22 +1122,25 @@ function RegionalGpsInner({
     };
   }, [clearRoutePolylines]);
 
-  const registerMarkerRef = useCallback(
-    (id: string) => (el: google.maps.marker.AdvancedMarkerElement | null) => {
-      setMarkerElements((prev) => {
-        if (!el && !prev[id]) return prev;
-        if (el && prev[id] === el) return prev;
-        const next = { ...prev };
-        if (el) {
-          next[id] = el;
-        } else {
-          delete next[id];
-        }
-        return next;
-      });
-    },
-    []
-  );
+  const registerMarkerRef = useCallback((id: string) => {
+    let cb = markerRefCallbacksRef.current.get(id);
+    if (!cb) {
+      cb = (el: google.maps.marker.AdvancedMarkerElement | null) => {
+        setMarkerElements((prev) => {
+          if (!el) {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          }
+          if (prev[id] === el) return prev;
+          return { ...prev, [id]: el };
+        });
+      };
+      markerRefCallbacksRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
 
   const stampSyncTime = () => {
     setLastSyncedAt(
@@ -1894,6 +1991,19 @@ function RegionalGpsInner({
                 <span>Urgência em aberto ({mapOpenUrgentItems.length})</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => setShowAtlasLayer((prev) => !prev)}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded border px-2 font-medium ${
+                  showAtlasLayer
+                    ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                    : 'border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                <Compass className="h-3 w-3" aria-hidden="true" />
+                <span>Rede IAI Atlas ({mapAtlasNodes.length})</span>
+              </button>
+
               {onOpenUrgencyTab && (
                 <button
                   type="button"
@@ -1901,6 +2011,29 @@ function RegionalGpsInner({
                   className="inline-flex min-h-[30px] items-center rounded border border-slate-200 bg-white px-2 font-medium text-red-700 hover:bg-red-50"
                 >
                   Abrir Aba Urgência
+                </button>
+              )}
+
+              {(onOpenAtlasWorkspace || onAskAtlas) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAtlasWorkspace) {
+                      onOpenAtlasWorkspace();
+                    } else if (onAskAtlas) {
+                      onAskAtlas(
+                        `Consulte a Rede IAI Atlas no Google Maps ao redor de (${anchor.lat.toFixed(
+                          5
+                        )}, ${anchor.lng.toFixed(5)})${
+                          referenceRegion.trim() ? ` (${referenceRegion.trim()})` : ''
+                        }.`
+                      );
+                    }
+                  }}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded border border-indigo-200 bg-white px-2 font-semibold text-indigo-800 hover:bg-indigo-50"
+                >
+                  <Compass className="h-3 w-3" aria-hidden="true" />
+                  <span>IAI Atlas</span>
                 </button>
               )}
             </div>
@@ -2586,6 +2719,34 @@ function RegionalGpsInner({
                     </button>
                   )}
 
+                  {onPublishPlaceToAtlas && (
+                    <button
+                      type="button"
+                      disabled={Boolean(atlasSavedIds[place.id])}
+                      onClick={() => {
+                        void onPublishPlaceToAtlas({
+                          title: place.name,
+                          nodeKind: 'ponto_acesso',
+                          accessCategory: place.categoryLabel || 'Logística & Rotas',
+                          googleMapsUri: place.googleMapsUri || place.websiteUri,
+                          placeId: place.id,
+                          regionLabel: place.address || referenceRegion || undefined,
+                          latitude: place.location.lat,
+                          longitude: place.location.lng,
+                          notes: `${place.address}${
+                            place.phone ? ` · Tel: ${place.phone}` : ''
+                          }`,
+                        }).then(() => {
+                          setAtlasSavedIds((prev) => ({ ...prev, [place.id]: true }));
+                        });
+                      }}
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 disabled:border-emerald-200 disabled:bg-emerald-50 disabled:text-emerald-800"
+                    >
+                      <Compass className="h-3 w-3" aria-hidden="true" />
+                      <span>{atlasSavedIds[place.id] ? 'Na Rede Atlas' : 'Rede Atlas'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2712,6 +2873,9 @@ function RegionalGpsInner({
               onClick={() => {
                 setSelectedPlace(null);
                 setSelectedNetworkPost(null);
+                setSelectedSectorRecord(null);
+                setSelectedUrgentPin(null);
+                setSelectedAtlasNode(null);
                 setShowCurrentLocationInfo(true);
               }}
               onDragEnd={(ev) => {
@@ -2739,6 +2903,9 @@ function RegionalGpsInner({
                 onClick={() => {
                   setSelectedPlace(null);
                   setSelectedNetworkPost(null);
+                  setSelectedSectorRecord(null);
+                  setSelectedUrgentPin(null);
+                  setSelectedAtlasNode(null);
                   setShowCurrentLocationInfo(true);
                 }}
                 title="Sua localização atual em tempo real"
@@ -2765,6 +2932,9 @@ function RegionalGpsInner({
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
                     setSelectedNetworkPost(null);
+                    setSelectedSectorRecord(null);
+                    setSelectedUrgentPin(null);
+                    setSelectedAtlasNode(null);
                     setSelectedPlace(place);
                   }}
                 >
@@ -2795,6 +2965,7 @@ function RegionalGpsInner({
                     setSelectedPlace(null);
                     setSelectedSectorRecord(null);
                     setSelectedUrgentPin(null);
+                    setSelectedAtlasNode(null);
                     setSelectedNetworkPost(post);
                   }}
                 >
@@ -2824,6 +2995,7 @@ function RegionalGpsInner({
                     setSelectedPlace(null);
                     setSelectedNetworkPost(null);
                     setSelectedUrgentPin(null);
+                    setSelectedAtlasNode(null);
                     setSelectedSectorRecord(rec);
                   }}
                 >
@@ -2853,6 +3025,7 @@ function RegionalGpsInner({
                     setSelectedPlace(null);
                     setSelectedNetworkPost(null);
                     setSelectedSectorRecord(null);
+                    setSelectedAtlasNode(null);
                     setSelectedUrgentPin(item);
                   }}
                 >
@@ -2862,6 +3035,36 @@ function RegionalGpsInner({
                     glyphColor="#ffffff"
                     scale={isSelected ? 1.25 : 1.08}
                     glyphText="URG"
+                  />
+                </AdvancedMarker>
+              );
+            })}
+
+            {/* Marcadores da Rede IAI Atlas (Rede de Acesso ao Google Maps) */}
+            {mapAtlasNodes.map((node) => {
+              const markerKey = `atlas-${node.id}`;
+              const isSelected = selectedAtlasNode?.id === node.id;
+              return (
+                <AdvancedMarker
+                  key={markerKey}
+                  ref={registerMarkerRef(markerKey)}
+                  position={node.location}
+                  title={`IAI Atlas: ${node.title} (${node.accessCategory})`}
+                  onClick={() => {
+                    setShowCurrentLocationInfo(false);
+                    setSelectedPlace(null);
+                    setSelectedNetworkPost(null);
+                    setSelectedSectorRecord(null);
+                    setSelectedUrgentPin(null);
+                    setSelectedAtlasNode(node);
+                  }}
+                >
+                  <Pin
+                    background="#4338ca"
+                    borderColor="#ffffff"
+                    glyphColor="#ffffff"
+                    scale={isSelected ? 1.24 : 1.04}
+                    glyphText="AT"
                   />
                 </AdvancedMarker>
               );
@@ -2975,6 +3178,15 @@ function RegionalGpsInner({
                     <span className="font-semibold text-blue-700">
                       {selectedNetworkPost.distanceKm.toFixed(1)} km do GPS
                     </span>
+                    {(selectedNetworkPost.postKind === 'demanda' || selectedNetworkPost.expiresAt) && (
+                      <span className="font-medium text-emerald-700">
+                        {formatDemandRemaining(
+                          selectedNetworkPost.expiresAt,
+                          selectedNetworkPost.durationHours,
+                          demandClockMs
+                        )}
+                      </span>
+                    )}
                     {selectedNetworkPost.contactChannel && (
                       <span>{selectedNetworkPost.contactChannel}</span>
                     )}
@@ -3020,9 +3232,21 @@ function RegionalGpsInner({
                     <div className="text-xs font-bold text-slate-900">
                       {selectedSectorRecord.entityName}
                     </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
+                    <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
                       Setor: {selectedSectorRecord.setor}
+                      {(selectedSectorRecord.recordType === 'demanda' ||
+                        selectedSectorRecord.expiresAt) &&
+                        ` · ${formatDemandRemaining(
+                          selectedSectorRecord.expiresAt,
+                          selectedSectorRecord.durationHours,
+                          demandClockMs
+                        )}`}
                     </div>
+                    {selectedSectorRecord.strengtheningGoal && (
+                      <div className="text-[11px] font-medium text-slate-700 mt-0.5">
+                        Fortalecimento: {selectedSectorRecord.strengtheningGoal}
+                      </div>
+                    )}
                     <p className="text-[11px] text-slate-700 mt-1 line-clamp-3">
                       {selectedSectorRecord.itemOrActivity}
                     </p>
@@ -3143,6 +3367,94 @@ function RegionalGpsInner({
                         className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
                       >
                         Ver na Aba Urgência
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </InfoWindow>
+            )}
+
+            {selectedAtlasNode && markerElements[`atlas-${selectedAtlasNode.id}`] && (
+              <InfoWindow
+                anchor={markerElements[`atlas-${selectedAtlasNode.id}`]}
+                onCloseClick={() => setSelectedAtlasNode(null)}
+                maxWidth={300}
+              >
+                <div className="space-y-2 p-0.5 text-slate-900">
+                  <div className="text-[11px] font-bold text-indigo-800">
+                    Rede IAI Atlas · {selectedAtlasNode.accessCategory}
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      {selectedAtlasNode.title}
+                    </div>
+                    {selectedAtlasNode.regionLabel && (
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {selectedAtlasNode.regionLabel}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-700 mt-1 line-clamp-3">
+                      {selectedAtlasNode.notes}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-700 tabular-nums">
+                    <span className="font-semibold text-blue-700">
+                      {selectedAtlasNode.distanceKm.toFixed(1)} km do GPS
+                    </span>
+                    <span>Por {selectedAtlasNode.authorName}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleComputeRoute({
+                          name: selectedAtlasNode.title,
+                          location: selectedAtlasNode.location,
+                        })
+                      }
+                      className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                    >
+                      Traçar Rota
+                    </button>
+                    <a
+                      href={buildVerifiedGoogleMapsUrl({
+                        uri: selectedAtlasNode.googleMapsUri,
+                        query: selectedAtlasNode.regionLabel
+                          ? `${selectedAtlasNode.title} ${selectedAtlasNode.regionLabel}`
+                          : selectedAtlasNode.title,
+                        latitude: selectedAtlasNode.location.lat,
+                        longitude: selectedAtlasNode.location.lng,
+                        placeId: selectedAtlasNode.placeId,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:underline"
+                    >
+                      <span>Google Maps</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setStreetViewTarget(selectedAtlasNode.location)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                    >
+                      Street View
+                    </button>
+                    {onAskAtlas && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskAtlas(
+                            `Articule com a Rede IAI Atlas sobre "${selectedAtlasNode.title}" (${selectedAtlasNode.accessCategory}${
+                              selectedAtlasNode.regionLabel
+                                ? `, ${selectedAtlasNode.regionLabel}`
+                                : ''
+                            }) e mapeie serviços e vias próximas no Google Maps.`
+                          )
+                        }
+                        className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                      >
+                        IAI Atlas
                       </button>
                     )}
                   </div>

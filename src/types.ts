@@ -2,6 +2,7 @@ export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
 
 export type WorkspaceTab =
   | 'chat'
+  | 'atlas'
   | 'network'
   | 'gps'
   | 'activities'
@@ -21,6 +22,36 @@ export type EntityIntent = 'oferta' | 'demanda' | 'utilidade';
 export type AccountType = 'pessoa' | 'empresario';
 
 export type SectorRecordType = 'demanda' | 'capacidade' | 'contato_direto';
+
+export const DEMAND_DURATION_MIN_HOURS = 24;
+export const DEMAND_DURATION_MAX_HOURS = 120;
+export const DEMAND_DURATION_PRESETS = [24, 48, 72, 96, 120] as const;
+
+export type AtlasNodeKind =
+  | 'ponto_acesso'
+  | 'corredor_rota'
+  | 'polo_regional'
+  | 'utilidade_atlas';
+
+export interface AtlasAccessNode {
+  id: string;
+  authorId: string;
+  authorName: string;
+  title: string;
+  nodeKind: AtlasNodeKind;
+  accessCategory: string;
+  queryContext?: string;
+  googleMapsUri?: string;
+  placeId?: string;
+  regionLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  notes: string;
+  visibility: 'rede_atlas';
+  status: 'ativo' | 'encerrado';
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface SectorNetwork {
   id: string;
@@ -50,6 +81,9 @@ export interface SectorRecord {
   setor: string;
   recordType: SectorRecordType;
   itemOrActivity: string;
+  strengtheningGoal?: string;
+  durationHours?: number;
+  expiresAt?: string;
   isUrgent?: boolean;
   contactPhone?: string;
   contactChannel?: string;
@@ -89,7 +123,7 @@ export type UrgentSourceContext =
   | 'orgaos_cultura'
   | 'emergencia_tje';
 
-export type StructuredChatMode = 'padrao' | 'saude_seguranca' | 'emergencia_tje';
+export type StructuredChatMode = 'padrao' | 'atlas_maps' | 'saude_seguranca' | 'emergencia_tje';
 export type HealthSecurityDomain = 'saude' | 'seguranca' | 'integrada';
 export type TriageSeverity = 'vermelho' | 'laranja' | 'amarelo' | 'verde';
 export type TjeAuthorizationScope = 'saude' | 'seguranca' | 'saude_e_seguranca';
@@ -229,6 +263,8 @@ export interface NetworkPost {
   radiusKm: number;
   contactChannel?: string;
   externalLink?: string;
+  durationHours?: number;
+  expiresAt?: string;
   visibility: 'rede_regional';
   status: NetworkPostStatus;
   createdAt: string;
@@ -334,6 +370,7 @@ export interface GroundingLink {
   title: string;
   uri: string;
   source: 'maps' | 'web';
+  placeId?: string;
   snippets?: string[];
 }
 

@@ -1,3 +1,4 @@
+import { formatDemandRemaining, isDemandExpired } from '../services/sectorNetworkService';
 import type { ContactHubEntry, PersonaConfig, SectorRecord } from '../types';
 
 export function buildSystemInstruction(
@@ -80,6 +81,7 @@ Quando empresários ou pessoas buscarem produtos específicos, serviços especia
   }
 
   const healthSecurityRecords = sectorRecords.filter((r) => {
+    if (isDemandExpired(r.expiresAt)) return false;
     const hay = `${r.ramo} ${r.setor} ${r.entityName}`.toLowerCase();
     return (
       hay.includes('saúde') ||
@@ -104,9 +106,14 @@ Quando empresários ou pessoas buscarem produtos específicos, serviços especia
         const contactParts = [r.contactPhone, r.contactChannel, r.websiteOrMap]
           .filter(Boolean)
           .join(' · ');
-        return `- [${r.ramo} / ${r.setor}${r.isUrgent ? ' · URGÊNCIA' : ''}] ${r.entityName}: ${
+        const windowInfo =
+          r.recordType === 'demanda' || r.expiresAt
+            ? ` · ${formatDemandRemaining(r.expiresAt, r.durationHours)}`
+            : '';
+        const goalInfo = r.strengtheningGoal ? ` · Fortalecimento: ${r.strengtheningGoal}` : '';
+        return `- [${r.ramo} / ${r.setor}${r.isUrgent ? ' · URGÊNCIA' : ''}${windowInfo}] ${r.entityName}: ${
           r.itemOrActivity
-        }${contactParts ? ` · Contato: ${contactParts}` : ''}${
+        }${goalInfo}${contactParts ? ` · Contato: ${contactParts}` : ''}${
           r.regionLabel ? ` · Região: ${r.regionLabel}` : ''
         }`;
       })

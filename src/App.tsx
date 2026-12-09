@@ -4,6 +4,7 @@ import { Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivitiesView } from './components/ActivitiesView';
 import { AppLockGate } from './components/AppLockGate';
+import { AtlasMapsNetworkPanel } from './components/AtlasMapsNetworkPanel';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessHubView } from './components/BusinessHubView';
 import { ChatWorkspace } from './components/ChatWorkspace';
@@ -33,6 +34,15 @@ import {
   loadSavedIaList,
   type AccessLockConfig,
 } from './services/accessLockService';
+import {
+  closeAtlasAccessNodeRemote,
+  deleteAtlasAccessNodeRemote,
+  loadLocalAtlasNodes,
+  publishAtlasAccessNodeRemote,
+  saveLocalAtlasNodes,
+  subscribeAtlasAccessNodes,
+  type PublishAtlasNodeInput,
+} from './services/atlasNetworkService';
 import {
   ensureConversationExists,
   removeConversationRecord,
@@ -84,6 +94,7 @@ import {
 } from './services/userService';
 import { DEFAULT_PERSONA_CONFIG, DEFAULT_SYSTEM_CONTACTS } from './types';
 import type {
+  AtlasAccessNode,
   ChatMessage,
   ContactHubEntry,
   Conversation,
@@ -306,6 +317,9 @@ export default function App() {
     severity: 'laranja',
     networkTarget: 'Redes de Saúde e Segurança',
   });
+  const [localAtlasNodes, setLocalAtlasNodes] = useState<AtlasAccessNode[]>(loadLocalAtlasNodes);
+  const [remoteAtlasNodes, setRemoteAtlasNodes] = useState<AtlasAccessNode[]>([]);
+  const [focusedAtlasNode, setFocusedAtlasNode] = useState<AtlasAccessNode | null>(null);
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -353,6 +367,10 @@ export default function App() {
     saveLocalEmergencyProtocols(localEmergencyProtocols);
   }, [localEmergencyProtocols]);
 
+  useEffect(() => {
+    saveLocalAtlasNodes(localAtlasNodes);
+  }, [localAtlasNodes]);
+
   const applyProfileToPersona = useCallback((profile: UserProfile) => {
     setPersona((prev) => ({
       ...prev,
@@ -383,6 +401,7 @@ export default function App() {
         setRemoteUrgentItems([]);
         setRemoteTjeAuthorizations([]);
         setRemoteEmergencyProtocols([]);
+        setRemoteAtlasNodes([]);
         return;
       }
 
@@ -483,6 +502,11 @@ export default function App() {
       (err) => setFatalError(err)
     );
 
+    const unsubAtlasNodes = subscribeAtlasAccessNodes(
+      (nodes) => setRemoteAtlasNodes(nodes),
+      (err) => setFatalError(err)
+    );
+
     return () => {
       unsubContacts();
       unsubConvs();
@@ -493,6 +517,7 @@ export default function App() {
       unsubUrgentItems();
       unsubTjeAuthorizations();
       unsubEmergencyProtocols();
+      unsubAtlasNodes();
     };
   }, [authUser]);
 
@@ -626,6 +651,15 @@ export default function App() {
       ...localEmergencyProtocols.filter((l) => !seen.has(l.id)),
     ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [authUser, remoteEmergencyProtocols, localEmergencyProtocols]);
+
+  const atlasNodes: AtlasAccessNode[] = useMemo(() => {
+    if (!authUser) return localAtlasNodes;
+    const seen = new Set(remoteAtlasNodes.map((n) => n.id));
+    return [
+      ...remoteAtlasNodes,
+      ...localAtlasNodes.filter((l) => !seen.has(l.id)),
+    ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [authUser, remoteAtlasNodes, localAtlasNodes]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? conversations[0],
@@ -885,6 +919,76 @@ export default function App() {
     [authUser, remoteUrgentItems]
   );
 
+  const handlePublishAtlasNode = useCallback(
+    async (input: Omit<PublishAtlasNodeInput, 'authorId' | 'authorName'>) => {
+      const displayName =
+        userProfile?.aiName || userProfile?.fullName || persona.userName || 'Participante';
+      if (authUser) {
+        await publishAtlasAccessNodeRemote({
+          ...input,
+          authorId: authUser.uid,
+          authorName: displayName,
+        });
+        return;
+      }
+      const now = new Date().toISOString();
+      const localNode: AtlasAccessNode = {
+        id: crypto.randomUUID(),
+        authorId: 'local',
+        authorName: displayName,
+        title: input.title,
+        nodeKind: input.nodeKind,
+        accessCategory: input.accessCategory,
+        queryContext: input.queryContext,
+        googleMapsUri: input.googleMapsUri,
+        placeId: input.placeId,
+        regionLabel: input.regionLabel,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        notes: input.notes,
+        visibility: 'rede_atlas',
+        status: 'ativo',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setLocalAtlasNodes((prev) => [localNode, ...prev]);
+    },
+    [authUser, persona.userName, userProfile?.aiName, userProfile?.fullName]
+  );
+
+  const handleCloseAtlasNode = useCallback(
+    (nodeId: string) => {
+      const isRemote = Boolean(authUser && remoteAtlasNodes.some((n) => n.id === nodeId));
+      if (isRemote && authUser) {
+        void closeAtlasAccessNodeRemote(nodeId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        const now = new Date().toISOString();
+        setLocalAtlasNodes((prev) =>
+          prev.map((node) =>
+            node.id === nodeId ? { ...node, status: 'encerrado', updatedAt: now } : node
+          )
+        );
+      }
+    },
+    [authUser, remoteAtlasNodes]
+  );
+
+  const handleDeleteAtlasNode = useCallback(
+    (nodeId: string) => {
+      const isRemote = Boolean(authUser && remoteAtlasNodes.some((n) => n.id === nodeId));
+      if (isRemote && authUser) {
+        void deleteAtlasAccessNodeRemote(nodeId).catch((err) => {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        });
+      } else {
+        setLocalAtlasNodes((prev) => prev.filter((node) => node.id !== nodeId));
+      }
+    },
+    [authUser, remoteAtlasNodes]
+  );
+
   const handleNewConversation = useCallback(() => {
     const next = createEmptyConversation();
     if (authUser) {
@@ -933,7 +1037,8 @@ export default function App() {
       promptText: string,
       priorMessages: ChatMessage[],
       previousInteractionId?: string,
-      overrideTools?: PersonaConfig['tools']
+      overrideTools?: PersonaConfig['tools'],
+      overrideStructuredMode?: StructuredChatMode
     ) => {
       setIsLoading(true);
       try {
@@ -944,10 +1049,17 @@ export default function App() {
             text: m.content,
           }));
 
+        const requestedMode = overrideStructuredMode ?? structuredMode;
         const effectiveStructuredMode: StructuredChatMode =
-          structuredMode === 'emergencia_tje' && !activeTjeAuth
+          requestedMode === 'emergencia_tje' && !activeTjeAuth
             ? 'saude_seguranca'
-            : structuredMode;
+            : requestedMode;
+
+        const baseTools = overrideTools ?? persona.tools;
+        const effectiveTools =
+          effectiveStructuredMode === 'atlas_maps'
+            ? { ...baseTools, googleMaps: true }
+            : baseTools;
 
         const response = await fetch('/api/interaction', {
           method: 'POST',
@@ -972,9 +1084,20 @@ export default function App() {
                   }
                 : undefined,
             healthSecurityContext:
-              effectiveStructuredMode !== 'padrao' ? healthSecurityContext : undefined,
+              effectiveStructuredMode === 'saude_seguranca' ||
+              effectiveStructuredMode === 'emergencia_tje'
+                ? healthSecurityContext
+                : undefined,
+            atlasContext:
+              effectiveStructuredMode === 'atlas_maps'
+                ? {
+                    regionLabel: detectedRegion?.label || persona.referenceRegion || undefined,
+                    activeNodesCount: atlasNodes.filter((n) => n.status === 'ativo').length,
+                    focusTopic: promptText.slice(0, 120),
+                  }
+                : undefined,
             location: userLocation ?? undefined,
-            tools: overrideTools ?? persona.tools,
+            tools: effectiveTools,
           }),
         });
 
@@ -1077,11 +1200,17 @@ export default function App() {
       structuredMode,
       activeTjeAuth,
       healthSecurityContext,
+      detectedRegion?.label,
+      atlasNodes,
     ]
   );
 
   const handleSendMessage = useCallback(
-    async (text: string, overrideTools?: PersonaConfig['tools']) => {
+    async (
+      text: string,
+      overrideTools?: PersonaConfig['tools'],
+      overrideStructuredMode?: StructuredChatMode
+    ) => {
       if (!activeConversation || isLoading) return;
       const targetId = activeConversation.id;
       const prevInteractionId = activeConversation.lastInteractionId;
@@ -1146,7 +1275,8 @@ export default function App() {
         text,
         priorMessages,
         prevInteractionId,
-        overrideTools
+        overrideTools,
+        overrideStructuredMode
       );
     },
     [activeConversation, authUser, isLoading, callInteractionApi]
@@ -1254,6 +1384,27 @@ export default function App() {
     setActiveTab('gps');
   }, []);
 
+  const handleAskAtlas = useCallback(
+    (prompt: string, options?: { openChatTab?: boolean }) => {
+      const atlasTools: PersonaConfig['tools'] = {
+        ...persona.tools,
+        googleMaps: true,
+      };
+      setStructuredMode('atlas_maps');
+      if (!persona.tools.googleMaps) {
+        setPersona((prev) => ({
+          ...prev,
+          tools: { ...prev.tools, googleMaps: true },
+        }));
+      }
+      if (options?.openChatTab) {
+        setActiveTab('chat');
+      }
+      void handleSendMessage(prompt, atlasTools, 'atlas_maps');
+    },
+    [handleSendMessage, persona.tools]
+  );
+
   const handleOpenGpsSearch = useCallback((query: string, categoryId?: string) => {
     const trimmed = query.trim();
     if (trimmed) {
@@ -1265,6 +1416,20 @@ export default function App() {
     }
     setActiveTab('gps');
   }, []);
+
+  const handleFocusAtlasNodeOnMap = useCallback(
+    (node: AtlasAccessNode) => {
+      if (typeof node.latitude === 'number' && typeof node.longitude === 'number') {
+        setFocusedAtlasNode(node);
+        setActiveTab('gps');
+      } else {
+        handleOpenGpsSearch(
+          node.regionLabel ? `${node.title} ${node.regionLabel}` : node.title
+        );
+      }
+    },
+    [handleOpenGpsSearch]
+  );
 
   const handleCreateTjeAuth = useCallback(
     async (payload: {
@@ -1605,6 +1770,45 @@ export default function App() {
                 onOpenGpsEmergencySearch={(query, categoryId) =>
                   handleOpenGpsSearch(query, categoryId)
                 }
+                authUid={authUser?.uid ?? null}
+                atlasNodes={atlasNodes}
+                onAskAtlas={(prompt) => handleAskAtlas(prompt, { openChatTab: true })}
+                onPublishAtlasNode={handlePublishAtlasNode}
+                onCloseAtlasNode={handleCloseAtlasNode}
+                onDeleteAtlasNode={handleDeleteAtlasNode}
+                onFocusAtlasNodeOnMap={handleFocusAtlasNodeOnMap}
+                onOpenAtlasWorkspace={() => setActiveTab('atlas')}
+                onOpenGpsMap={() => setActiveTab('gps')}
+              />
+            )}
+            {activeTab === 'atlas' && (
+              <AtlasMapsNetworkPanel
+                variant="workspace"
+                activeSurface={activeSurface}
+                authUid={authUser?.uid ?? null}
+                authorName={
+                  userProfile?.aiName ||
+                  userProfile?.fullName ||
+                  persona.userName ||
+                  'Participante'
+                }
+                referenceRegion={persona.referenceRegion}
+                detectedRegionLabel={detectedRegion?.label}
+                userLocation={userLocation}
+                isLocating={isLocating}
+                atlasNodes={atlasNodes}
+                messages={activeConversation?.messages ?? []}
+                isLoading={isLoading}
+                onRequestLocation={handleLocateMyRegion}
+                onAskAtlas={(prompt) => handleAskAtlas(prompt, { openChatTab: false })}
+                onPublishNode={handlePublishAtlasNode}
+                onCloseNode={handleCloseAtlasNode}
+                onDeleteNode={handleDeleteAtlasNode}
+                onFocusNodeOnMap={handleFocusAtlasNodeOnMap}
+                onOpenGpsQuery={(query) => handleOpenGpsSearch(query)}
+                onSaveLinkToHub={handleAddContact}
+                onOpenGpsMap={() => setActiveTab('gps')}
+                onOpenAuthModal={handleOpenAuthModal}
               />
             )}
             {activeTab === 'network' && (
@@ -1664,6 +1868,12 @@ export default function App() {
                 onUpdateCoordinates={handleUpdateCoordinates}
                 onAddContact={handleAddContact}
                 onAskInChat={handleTestPromptInChat}
+                atlasNodes={atlasNodes}
+                focusedAtlasNode={focusedAtlasNode}
+                onClearFocusedAtlasNode={() => setFocusedAtlasNode(null)}
+                onOpenAtlasWorkspace={() => setActiveTab('atlas')}
+                onAskAtlas={(prompt) => handleAskAtlas(prompt, { openChatTab: true })}
+                onPublishPlaceToAtlas={handlePublishAtlasNode}
               />
             )}
             {activeTab === 'activities' && (

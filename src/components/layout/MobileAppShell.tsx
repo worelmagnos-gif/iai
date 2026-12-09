@@ -3,6 +3,7 @@ import {
   Briefcase,
   ChevronDown,
   ChevronLeft,
+  Compass,
   FileText,
   Globe,
   Landmark,
@@ -47,6 +48,7 @@ interface MobileAppShellProps {
 
 const TAB_TITLES: Record<WorkspaceTab, string> = {
   chat: 'Conversa IAI',
+  atlas: 'IAI Atlas · Maps',
   network: 'Rede Regional',
   gps: 'Mapa GPS 20 km',
   activities: 'Atividades',
@@ -78,6 +80,7 @@ export function MobileAppShell({
   const [menuSheetOpen, setMenuSheetOpen] = useState(false);
 
   const isMenuModuleActive =
+    activeTab === 'atlas' ||
     activeTab === 'business' ||
     activeTab === 'activities' ||
     activeTab === 'civic_culture' ||
@@ -307,6 +310,7 @@ export function MobileAppShell({
                 <div className="px-1 text-xs font-semibold text-slate-500">Módulos do App</div>
                 {(
                   [
+                    { id: 'atlas', label: 'IAI Atlas · Rede Google Maps', icon: Compass },
                     { id: 'business', label: 'Empresas e Rede Setorial', icon: Briefcase },
                     { id: 'activities', label: 'Atividades Inclusivas e Voz', icon: Accessibility },
                     { id: 'civic_culture', label: 'Órgãos Públicos e Cultura', icon: Landmark },

@@ -13,12 +13,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
-import type {
-  NetworkPost,
-  NetworkPostKind,
-  NetworkReply,
-  NetworkSenderType,
+import {
+  DEMAND_DURATION_MAX_HOURS,
+  DEMAND_DURATION_MIN_HOURS,
+  type NetworkPost,
+  type NetworkPostKind,
+  type NetworkReply,
+  type NetworkSenderType,
 } from '../types';
+import { clampDemandDurationHours } from './sectorNetworkService';
 
 function timestampToIso(value: unknown): string {
   if (value instanceof Timestamp) {
@@ -79,6 +82,11 @@ function mapDocToNetworkPost(id: string, d: Record<string, unknown>): NetworkPos
       typeof d.radiusKm === 'number' && Number.isFinite(d.radiusKm) ? d.radiusKm : 20,
     contactChannel: typeof d.contactChannel === 'string' ? d.contactChannel : undefined,
     externalLink: typeof d.externalLink === 'string' ? d.externalLink : undefined,
+    durationHours:
+      typeof d.durationHours === 'number' && Number.isFinite(d.durationHours)
+        ? d.durationHours
+        : undefined,
+    expiresAt: d.expiresAt ? timestampToIso(d.expiresAt) : undefined,
     visibility: 'rede_regional',
     status: d.status === 'encerrado' ? 'encerrado' : 'ativo',
     createdAt: timestampToIso(d.createdAt),
@@ -162,6 +170,7 @@ export interface PublishNetworkPostInput {
   radiusKm?: number;
   contactChannel?: string;
   externalLink?: string;
+  durationHours?: number;
 }
 
 export async function publishNetworkPost(input: PublishNetworkPostInput): Promise<string> {
@@ -185,6 +194,12 @@ export async function publishNetworkPost(input: PublishNetworkPostInput): Promis
   }
   if (cleanLink && !cleanLink.startsWith('https://')) {
     throw new Error('O link externo opcional deve começar com https://');
+  }
+  if (
+    typeof input.durationHours === 'number' &&
+    (input.durationHours < DEMAND_DURATION_MIN_HOURS || input.durationHours > DEMAND_DURATION_MAX_HOURS)
+  ) {
+    throw new Error('O prazo da demanda na rede deve ficar entre 24h e 120h.');
   }
 
   const clampedRadius = Math.min(50, Math.max(1, Math.round(input.radiusKm ?? 20)));
@@ -210,6 +225,11 @@ export async function publishNetworkPost(input: PublishNetworkPostInput): Promis
   if (cleanRegion) payload.regionLabel = cleanRegion;
   if (cleanContact) payload.contactChannel = cleanContact;
   if (cleanLink) payload.externalLink = cleanLink;
+  if (input.postKind === 'demanda' || typeof input.durationHours === 'number') {
+    const safeHours = clampDemandDurationHours(input.durationHours ?? 48);
+    payload.durationHours = safeHours;
+    payload.expiresAt = Timestamp.fromMillis(Date.now() + safeHours * 3600_000);
+  }
   if (
     typeof input.latitude === 'number' &&
     typeof input.longitude === 'number' &&
@@ -229,6 +249,23 @@ export async function publishNetworkPost(input: PublishNetworkPostInput): Promis
     return postId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function renewNetworkPostWindow(postId: string, durationHours: number): Promise<void> {
+  if (durationHours < DEMAND_DURATION_MIN_HOURS || durationHours > DEMAND_DURATION_MAX_HOURS) {
+    throw new Error('O prazo da demanda na rede deve ficar entre 24h e 120h.');
+  }
+  const safeHours = clampDemandDurationHours(durationHours);
+  const path = `network_posts/${postId}`;
+  try {
+    await updateDoc(doc(db, 'network_posts', postId), {
+      durationHours: safeHours,
+      expiresAt: Timestamp.fromMillis(Date.now() + safeHours * 3600_000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

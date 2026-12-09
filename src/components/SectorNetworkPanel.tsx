@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Building2,
   Check,
+  Clock,
   Copy,
   Database,
   ExternalLink,
@@ -14,23 +15,32 @@ import {
   Network,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Siren,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  STRENGTHENING_GOAL_PRESETS,
   archiveSectorNetwork,
+  clampDemandDurationHours,
   closeSectorRecord,
   createSectorNetwork,
   createSectorRecord,
   deleteSectorNetwork,
   deleteSectorRecord,
+  formatDemandRemaining,
+  isDemandExpired,
+  renewSectorRecordWindow,
   requestSectorDemandSummary,
   validateContactOnlyPolicy,
 } from '../services/sectorNetworkService';
 import {
+  DEMAND_DURATION_MAX_HOURS,
+  DEMAND_DURATION_MIN_HOURS,
+  DEMAND_DURATION_PRESETS,
   SECTOR_RAMOS_CATALOG,
   type ContactHubEntry,
   type SectorDemandSummaryResponse,
@@ -101,6 +111,8 @@ export function SectorNetworkPanel({
   const [recEntityName, setRecEntityName] = useState('');
   const [recType, setRecType] = useState<SectorRecordType>('demanda');
   const [recItem, setRecItem] = useState('');
+  const [recStrengtheningGoal, setRecStrengtheningGoal] = useState('');
+  const [recDurationHours, setRecDurationHours] = useState<number>(48);
   const [recIsUrgent, setRecIsUrgent] = useState(false);
   const [recPhone, setRecPhone] = useState('');
   const [recChannel, setRecChannel] = useState('');
@@ -112,6 +124,10 @@ export function SectorNetworkPanel({
 
   const [recordTypeFilter, setRecordTypeFilter] = useState<'todos' | SectorRecordType>('todos');
   const [onlyUrgentRecords, setOnlyUrgentRecords] = useState(false);
+  const [showExpiredRecords, setShowExpiredRecords] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [renewHoursById, setRenewHoursById] = useState<Record<string, number>>({});
+  const [renewingRecordId, setRenewingRecordId] = useState<string | null>(null);
   const [savedHubIds, setSavedHubIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -119,6 +135,14 @@ export function SectorNetworkPanel({
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryCopied, setSummaryCopied] = useState(false);
+  const recordFormRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const availableRamos = useMemo(() => {
     const set = new Set<string>(SECTOR_RAMOS_CATALOG.map((c) => c.ramo));
@@ -171,9 +195,21 @@ export function SectorNetworkPanel({
     [networks, selectedNetworkId]
   );
 
+  const activeNonExpiredRecords = useMemo(
+    () => records.filter((rec) => !isDemandExpired(rec.expiresAt, nowMs)),
+    [records, nowMs]
+  );
+
+  const expiredRecordsCount = useMemo(
+    () => records.filter((rec) => isDemandExpired(rec.expiresAt, nowMs)).length,
+    [records, nowMs]
+  );
+
   const filteredRecords = useMemo(() => {
     const q = textFilter.trim().toLowerCase();
     return records.filter((rec) => {
+      const expired = isDemandExpired(rec.expiresAt, nowMs);
+      if (!showExpiredRecords && expired) return false;
       if (selectedNetworkId !== 'all' && rec.networkId !== selectedNetworkId) return false;
       if (ramoFilter !== 'todos' && rec.ramo !== ramoFilter) return false;
       if (setorFilter !== 'todos' && rec.setor !== setorFilter) return false;
@@ -183,6 +219,7 @@ export function SectorNetworkPanel({
       return (
         rec.entityName.toLowerCase().includes(q) ||
         rec.itemOrActivity.toLowerCase().includes(q) ||
+        (rec.strengtheningGoal ?? '').toLowerCase().includes(q) ||
         rec.ramo.toLowerCase().includes(q) ||
         rec.setor.toLowerCase().includes(q) ||
         (rec.regionLabel ?? '').toLowerCase().includes(q) ||
@@ -191,6 +228,8 @@ export function SectorNetworkPanel({
     });
   }, [
     records,
+    nowMs,
+    showExpiredRecords,
     selectedNetworkId,
     ramoFilter,
     setorFilter,
@@ -208,9 +247,28 @@ export function SectorNetworkPanel({
   }, [netName, netDesc, effectiveNetRamo, effectiveNetSetor]);
 
   const recPolicyWarning = useMemo(() => {
-    const check = validateContactOnlyPolicy([recEntityName, recItem, recChannel]);
+    const check = validateContactOnlyPolicy([
+      recEntityName,
+      recItem,
+      recStrengtheningGoal,
+      recChannel,
+    ]);
     return check.valid ? null : check.matchedTerm ?? 'termo promocional';
-  }, [recEntityName, recItem, recChannel]);
+  }, [recEntityName, recItem, recStrengtheningGoal, recChannel]);
+
+  const demandExpirationPreview = useMemo(() => {
+    const hours = clampDemandDurationHours(recDurationHours);
+    try {
+      return new Date(nowMs + hours * 3600_000).toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }, [recDurationHours, nowMs]);
 
   const selectedCatalogSetores = useMemo(() => {
     const found = SECTOR_RAMOS_CATALOG.find((c) => c.ramo === netRamoSelect);
@@ -251,6 +309,41 @@ export function SectorNetworkPanel({
     }
   };
 
+  const openDemandForNetwork = (network: SectorNetwork) => {
+    if (!authUid) {
+      onOpenAuthModal('register');
+      return;
+    }
+    setSelectedNetworkId(network.id);
+    setRecNetworkId(network.id);
+    setRecType('demanda');
+    setRecDurationHours(48);
+    if (!recRegion.trim() && network.regionLabel) {
+      setRecRegion(network.regionLabel);
+    }
+    setRecError(null);
+    setShowCreateNetwork(false);
+    setShowAddRecord(true);
+    window.requestAnimationFrame(() => {
+      recordFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
+  const handleRenewDemandWindow = async (record: SectorRecord) => {
+    const targetHours = clampDemandDurationHours(
+      renewHoursById[record.id] ?? record.durationHours ?? 48
+    );
+    setRenewingRecordId(record.id);
+    setRecError(null);
+    try {
+      await renewSectorRecordWindow(record.id, targetHours);
+    } catch (err: unknown) {
+      setRecError(err instanceof Error ? err.message : 'Não foi possível renovar o prazo da demanda.');
+    } finally {
+      setRenewingRecordId(null);
+    }
+  };
+
   const handleCreateRecord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUid) {
@@ -278,6 +371,8 @@ export function SectorNetworkPanel({
         setor: targetNet.setor,
         recordType: recType,
         itemOrActivity: recItem,
+        strengtheningGoal: recType === 'demanda' ? recStrengtheningGoal.trim() || undefined : undefined,
+        durationHours: recType === 'demanda' ? clampDemandDurationHours(recDurationHours) : undefined,
         isUrgent: recIsUrgent,
         contactPhone: recPhone.trim() || undefined,
         contactChannel: recChannel.trim() || undefined,
@@ -288,6 +383,8 @@ export function SectorNetworkPanel({
       });
       setRecEntityName('');
       setRecItem('');
+      setRecStrengtheningGoal('');
+      setRecDurationHours(48);
       setRecPhone('');
       setRecChannel('');
       setRecWebsite('');
@@ -315,7 +412,10 @@ export function SectorNetworkPanel({
 
   const handleGenerateDemandSummary = async () => {
     setSummaryError(null);
-    if (filteredRecords.length === 0) {
+    const activeFilteredForSummary = filteredRecords.filter(
+      (rec) => !isDemandExpired(rec.expiresAt, nowMs)
+    );
+    if (activeFilteredForSummary.length === 0) {
       setSummaryError('Não há registros ativos no filtro atual para gerar o resumo de demanda.');
       return;
     }
@@ -330,7 +430,7 @@ export function SectorNetworkPanel({
           activeNetwork?.setor ||
           (setorFilter !== 'todos' ? setorFilter : 'Todos os Setores'),
         region: activeNetwork?.regionLabel || referenceRegion || undefined,
-        records: filteredRecords,
+        records: activeFilteredForSummary,
       });
       setDemandSummary(summary);
     } catch (err: unknown) {
@@ -434,21 +534,21 @@ export function SectorNetworkPanel({
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">Entidades / Registros</div>
+            <div className="text-[11px] font-medium text-slate-500">Registros Ativos</div>
             <div className="mt-0.5 text-lg font-semibold text-slate-900 tabular-nums">
-              {filteredRecords.length}
+              {activeNonExpiredRecords.length}
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">Demandas Abertas</div>
+            <div className="text-[11px] font-medium text-slate-500">Demandas Abertas (24h–120h)</div>
             <div className="mt-0.5 text-lg font-semibold text-blue-700 tabular-nums">
-              {filteredRecords.filter((r) => r.recordType === 'demanda').length}
+              {activeNonExpiredRecords.filter((r) => r.recordType === 'demanda').length}
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
             <div className="text-[11px] font-medium text-slate-500">Urgências no Setor</div>
             <div className="mt-0.5 text-lg font-semibold text-red-700 tabular-nums">
-              {filteredRecords.filter((r) => r.isUrgent).length}
+              {activeNonExpiredRecords.filter((r) => r.isUrgent).length}
             </div>
           </div>
         </div>
@@ -651,9 +751,10 @@ export function SectorNetworkPanel({
         </form>
       )}
 
-      {/* Formulário: Compartilhar Dados na Base Setorial */}
+      {/* Formulário: Compartilhar Dados ou Abrir Demanda Própria da Rede (24h–120h) */}
       {showAddRecord && (
         <form
+          ref={recordFormRef}
           onSubmit={handleCreateRecord}
           className="rounded-xl border border-blue-200 bg-white p-5 space-y-4"
         >
@@ -832,6 +933,98 @@ export function SectorNetworkPanel({
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm focus:border-blue-600 focus:bg-white focus:outline-none"
                   />
                 </div>
+
+                {recType === 'demanda' && (
+                  <>
+                    <div className="sm:col-span-2 space-y-2 border-t border-slate-100 pt-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Objetivo de Fortalecimento da Área (opcional · apenas operacional)
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {STRENGTHENING_GOAL_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setRecStrengtheningGoal(preset)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                              recStrengtheningGoal === preset
+                                ? 'border-blue-600 bg-blue-50 text-blue-800'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={recStrengtheningGoal}
+                        onChange={(e) => setRecStrengtheningGoal(e.target.value)}
+                        placeholder="Ex: Garantir continuidade de suprimentos críticos na região"
+                        className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs focus:border-blue-600 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                          <Clock className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                          <span>Permanência da Demanda na Rede (24h até 120h)</span>
+                        </div>
+                        <span className="text-[11px] font-medium text-blue-700 tabular-nums">
+                          Ativa até {demandExpirationPreview} ({recDurationHours}h)
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {DEMAND_DURATION_PRESETS.map((presetHours) => (
+                          <button
+                            key={presetHours}
+                            type="button"
+                            onClick={() => setRecDurationHours(presetHours)}
+                            className={`min-h-[32px] rounded-md border px-2.5 text-xs font-semibold tabular-nums transition-colors ${
+                              recDurationHours === presetHours
+                                ? 'border-blue-600 bg-blue-700 text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {presetHours}h ({presetHours / 24}d)
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <input
+                          type="range"
+                          min={DEMAND_DURATION_MIN_HOURS}
+                          max={DEMAND_DURATION_MAX_HOURS}
+                          step={1}
+                          value={recDurationHours}
+                          onChange={(e) =>
+                            setRecDurationHours(clampDemandDurationHours(Number(e.target.value)))
+                          }
+                          aria-label="Selecionar duração da demanda em horas (24h a 120h)"
+                          className="flex-1 min-w-[160px] accent-blue-700"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={DEMAND_DURATION_MIN_HOURS}
+                            max={DEMAND_DURATION_MAX_HOURS}
+                            value={recDurationHours}
+                            onChange={(e) =>
+                              setRecDurationHours(clampDemandDurationHours(Number(e.target.value)))
+                            }
+                            aria-label="Horas de permanência na rede"
+                            className="w-20 min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-center text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
+                          />
+                          <span className="text-xs text-slate-600">horas</span>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {recPolicyWarning && (
@@ -979,7 +1172,11 @@ export function SectorNetworkPanel({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {filteredNetworks.map((net) => {
                 const isSelected = selectedNetworkId === net.id;
-                const count = records.filter((r) => r.networkId === net.id).length;
+                const networkRecords = activeNonExpiredRecords.filter((r) => r.networkId === net.id);
+                const count = networkRecords.length;
+                const activeDemandCount = networkRecords.filter(
+                  (r) => r.recordType === 'demanda'
+                ).length;
                 const isOwner = Boolean(authUid && net.ownerId === authUid);
                 return (
                   <div
@@ -1006,8 +1203,8 @@ export function SectorNetworkPanel({
                             {net.ramo} · {net.setor}
                           </div>
                         </button>
-                        <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
-                          {count} reg.
+                        <span className="shrink-0 text-[11px] font-semibold text-slate-600 tabular-nums">
+                          {count} reg. · {activeDemandCount} dem.
                         </span>
                       </div>
                       <p className="mt-1.5 text-xs text-slate-600 line-clamp-2">
@@ -1019,7 +1216,15 @@ export function SectorNetworkPanel({
                       <span className="text-slate-500 truncate">
                         {net.regionLabel || 'Abrangência setorial'}
                       </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openDemandForNetwork(net)}
+                          className="inline-flex min-h-[28px] items-center gap-1 rounded bg-blue-700 px-2.5 text-white font-semibold hover:bg-blue-800 whitespace-nowrap"
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                          <span>Abrir Demanda</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -1187,15 +1392,28 @@ export function SectorNetworkPanel({
             ))}
           </div>
 
-          <label className="inline-flex min-h-[34px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onlyUrgentRecords}
-              onChange={(e) => setOnlyUrgentRecords(e.target.checked)}
-              className="rounded border-red-300 text-red-600"
-            />
-            <span>Somente marcados com Urgência</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            {expiredRecordsCount > 0 && (
+              <label className="inline-flex min-h-[34px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 cursor-pointer tabular-nums">
+                <input
+                  type="checkbox"
+                  checked={showExpiredRecords}
+                  onChange={(e) => setShowExpiredRecords(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700"
+                />
+                <span>Mostrar expiradas ({expiredRecordsCount})</span>
+              </label>
+            )}
+            <label className="inline-flex min-h-[34px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyUrgentRecords}
+                onChange={(e) => setOnlyUrgentRecords(e.target.checked)}
+                className="rounded border-red-300 text-red-600"
+              />
+              <span>Somente marcados com Urgência</span>
+            </label>
+          </div>
         </div>
 
         {filteredRecords.length === 0 ? (
@@ -1229,10 +1447,20 @@ export function SectorNetworkPanel({
             {filteredRecords.map((rec) => {
               const isAuthor = Boolean(authUid && rec.authorId === authUid);
               const isSaved = Boolean(savedHubIds[rec.id]);
+              const isExpired = isDemandExpired(rec.expiresAt, nowMs);
+              const remainingLabel =
+                rec.recordType === 'demanda' || rec.expiresAt
+                  ? formatDemandRemaining(rec.expiresAt, rec.durationHours, nowMs)
+                  : '';
+              const selectedRenewHours = clampDemandDurationHours(
+                renewHoursById[rec.id] ?? rec.durationHours ?? 48
+              );
               return (
                 <article
                   key={rec.id}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4"
+                  className={`flex flex-col justify-between rounded-xl border bg-white p-4 ${
+                    isExpired ? 'border-amber-200 bg-amber-50/20' : 'border-slate-200'
+                  }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -1243,12 +1471,32 @@ export function SectorNetworkPanel({
                             {rec.entityName}
                           </h4>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
                           <span className="font-medium text-blue-700">
                             {rec.ramo} · {rec.setor}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{RECORD_TYPE_LABEL[rec.recordType]}</span>
+                          {rec.durationHours && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Prazo {rec.durationHours}h</span>
+                            </>
+                          )}
+                          {remainingLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  isExpired
+                                    ? 'font-semibold text-amber-800'
+                                    : 'font-medium text-emerald-700'
+                                }
+                              >
+                                {remainingLabel}
+                              </span>
+                            </>
+                          )}
                           {rec.isUrgent && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -1280,7 +1528,13 @@ export function SectorNetworkPanel({
                       )}
                     </div>
 
-                    <p className="mt-2.5 text-xs text-slate-700 leading-relaxed">
+                    {rec.strengtheningGoal && (
+                      <div className="mt-2 text-[11px] font-medium text-slate-600">
+                        Fortalecimento: {rec.strengtheningGoal}
+                      </div>
+                    )}
+
+                    <p className="mt-2 text-xs text-slate-700 leading-relaxed">
                       {rec.itemOrActivity}
                     </p>
 
@@ -1290,6 +1544,43 @@ export function SectorNetworkPanel({
                         {rec.latitude != null && rec.longitude != null
                           ? `(${rec.latitude.toFixed(4)}, ${rec.longitude.toFixed(4)})`
                           : ''}
+                      </div>
+                    )}
+
+                    {isAuthor && rec.recordType === 'demanda' && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2 text-[11px]">
+                        <span className="text-slate-500 font-medium">
+                          {isExpired ? 'Prazo expirado — renovar na rede:' : 'Ajustar prazo (24h–120h):'}
+                        </span>
+                        <select
+                          value={selectedRenewHours}
+                          onChange={(e) =>
+                            setRenewHoursById((prev) => ({
+                              ...prev,
+                              [rec.id]: clampDemandDurationHours(Number(e.target.value)),
+                            }))
+                          }
+                          aria-label={`Prazo de renovação para ${rec.entityName}`}
+                          className="min-h-[28px] rounded border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-800 tabular-nums"
+                        >
+                          {DEMAND_DURATION_PRESETS.map((h) => (
+                            <option key={h} value={h}>
+                              {h}h ({h / 24}d)
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={renewingRecordId === rec.id}
+                          onClick={() => void handleRenewDemandWindow(rec)}
+                          className="inline-flex min-h-[28px] items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${renewingRecordId === rec.id ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>Renovar</span>
+                        </button>
                       </div>
                     )}
                   </div>
