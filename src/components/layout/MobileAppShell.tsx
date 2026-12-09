@@ -1,6 +1,7 @@
 import {
   Accessibility,
   Briefcase,
+  ChevronDown,
   ChevronLeft,
   FileText,
   Globe,
@@ -137,27 +138,16 @@ export function MobileAppShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {activeTab === 'chat' && (
-              <button
-                type="button"
-                onClick={onNewConversation}
-                aria-label="Nova conversa"
-                title="Nova conversa"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 active:scale-95 transition-transform"
-              >
-                <Plus className="h-5 w-5" aria-hidden="true" />
-              </button>
-            )}
-            <PWAInstallButton compact />
+          <div className="flex items-center justify-end shrink-0">
             <button
               type="button"
-              onClick={onOpenUrgencyModal}
-              aria-label="Adicionar urgência na lista"
-              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 active:bg-red-100 active:scale-95 transition-transform whitespace-nowrap tabular-nums"
+              onClick={() => setMenuSheetOpen(true)}
+              aria-label="Mais opções"
+              aria-expanded={menuSheetOpen}
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 active:bg-slate-200 active:scale-95 transition-all whitespace-nowrap shrink-0"
             >
-              <Siren className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{openUrgencyCount > 0 ? openUrgencyCount : '+'}</span>
+              <span>Mais</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
             </button>
           </div>
         </header>
@@ -270,28 +260,46 @@ export function MobileAppShell({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNewConversation();
+                      setMenuSheetOpen(false);
+                    }}
+                    className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Nova Conversa</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenContactsHub();
+                      setMenuSheetOpen(false);
+                    }}
+                    className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
+                  >
+                    <Users className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                    <span>Hub de Contatos</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
-                    onNewConversation();
+                    onOpenUrgencyModal();
                     setMenuSheetOpen(false);
                   }}
-                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white"
+                  className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 tabular-nums"
                 >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Nova Conversa</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenContactsHub();
-                    setMenuSheetOpen(false);
-                  }}
-                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
-                >
-                  <Users className="h-4 w-4 text-blue-700" aria-hidden="true" />
-                  <span>Hub de Contatos</span>
+                  <Siren className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {openUrgencyCount > 0
+                      ? `+ Adicionar Urgência (${openUrgencyCount} em aberto)`
+                      : '+ Adicionar Urgência'}
+                  </span>
                 </button>
               </div>
 
