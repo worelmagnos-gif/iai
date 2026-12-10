@@ -1,0 +1,20 @@
+{
+  "firestore": {
+    "database": "ai-studio-iaimagnos-f91a5e91-6a3e-4773-8d9c-6d1f375da0ac",
+    "rules": "firestore.rules"
+  },
+  "hosting": {
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ]
+  }
+}

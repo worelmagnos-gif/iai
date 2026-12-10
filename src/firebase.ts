@@ -1,3 +1,4 @@
+import { getAI, GoogleAIBackend } from 'firebase/ai';
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -5,8 +6,10 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+export const firebaseApp = app;
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const firebaseAi = getAI(app, { backend: new GoogleAIBackend() });
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
 export enum OperationType {

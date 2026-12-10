@@ -174,6 +174,62 @@ export function PersonaEditor({
                 </label>
               </div>
 
+              <div className="border-t border-slate-100 pt-4 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Base Analítica de Dados & Raciocínio Gemini (Baixo a Médio)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Alimenta o modelo <span className="font-mono text-slate-700">gemini-4-hydrogen</span> com métricas agregadas da rede e limita o raciocínio entre Baixo (LOW) e Médio (MEDIUM).
+                    </p>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-2 shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={persona.analyticalBaseEnabled !== false}
+                      onChange={(e) =>
+                        onUpdatePersona((prev) => ({
+                          ...prev,
+                          analyticalBaseEnabled: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                    <span className="text-xs font-medium text-slate-700">Ativa</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePersona((prev) => ({ ...prev, thinkingLevel: 'low' }))
+                    }
+                    className={`min-h-[34px] rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      persona.thinkingLevel === 'low'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Raciocínio Baixo (LOW)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePersona((prev) => ({ ...prev, thinkingLevel: 'medium' }))
+                    }
+                    className={`min-h-[34px] rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      persona.thinkingLevel !== 'low'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Raciocínio Médio (MEDIUM)
+                  </button>
+                </div>
+              </div>
+
               <div className="border-t border-slate-100 pt-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label

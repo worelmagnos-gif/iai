@@ -304,6 +304,33 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidRagAgent(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'targetScope', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'description', 'roleInstruction', 'targetScope', 'enabled', 'isStarter', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && (!('roleInstruction' in data) || (data.roleInstruction is string && data.roleInstruction.size() <= 1200))
+        && data.targetScope is string && data.targetScope in ['ambos', 'padrao', 'chatbot']
+        && data.enabled is bool
+        && (!('isStarter' in data) || data.isStarter is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRagDocument(data, userId) {
+      return data.keys().hasAll(['ownerId', 'agentId', 'title', 'category', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'agentId', 'title', 'category', 'content', 'sourceKind', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.agentId is string && isValidId(data.agentId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 24000
+        && (!('sourceKind' in data) || (data.sourceKind is string && data.sourceKind in ['manual', 'arquivo', 'hub_contatos', 'rede_setorial', 'atlas', 'comunicar', 'api']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /cpf_registry/{cpfHash} {
       allow get: if isSignedIn() && isValidCpfHash(cpfHash);
       allow create: if isSignedIn()
@@ -464,6 +491,46 @@ service cloud.firestore {
             && incoming().createdAt == request.time;
           allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
         }
+      }
+
+      match /rag_agents/{agentId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(agentId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(agentId)
+          && isValidRagAgent(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(agentId)
+          && isValidRagAgent(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'roleInstruction', 'targetScope', 'enabled', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(agentId);
+      }
+
+      match /rag_documents/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidRagDocument(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidRagDocument(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['agentId', 'title', 'category', 'content', 'sourceKind', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(docId);
       }
     }
 

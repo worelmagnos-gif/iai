@@ -2,12 +2,39 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import crypto from 'crypto';
+import http from 'http';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { renderStandaloneLegalHtml } from './src/data/legalDocsContent.ts';
+import {
+  buildRagSystemAppendix,
+  chunkDocumentText,
+  deleteServerRagAgent,
+  embedTextsBatch,
+  listServerRagAgents,
+  listServerRagDocuments,
+  retrieveRagContext,
+  upsertServerRagAgent,
+} from './server/ragEngine.ts';
+import type {
+  RagCitationResult,
+  ServerRagAgent,
+  ServerRagDocument,
+} from './server/ragEngine.ts';
+import {
+  buildAnalyticalPromptAppendix,
+  calibrateAnalyticalReasoningLevel,
+  computeAnalyticalSummary,
+  normalizeMagnosThinkingLevel,
+} from './server/analyticsEngine.ts';
+import type {
+  AnalyticalReasoningMode,
+  AnalyticalSnapshotInput,
+  AnalyticalSummaryReport,
+} from './server/analyticsEngine.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,7 +43,7 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = 'gemini-4-hydrogen';
-const VALID_THINKING_LEVELS = new Set(['low', 'medium', 'high', 'xhigh']);
+const VALID_THINKING_LEVELS = new Set(['low', 'medium']);
 
 interface HistoryTurn {
   role: 'user' | 'model';
@@ -59,6 +86,17 @@ interface InteractionRequestBody {
     urlContext?: boolean;
     googleMaps?: boolean;
   };
+  rag?: {
+    enabled?: boolean;
+    scope?: 'padrao' | 'chatbot' | 'ambos';
+    agentIds?: unknown;
+    topK?: unknown;
+    useEmbeddings?: unknown;
+    agents?: unknown;
+    documents?: unknown;
+  };
+  analyticalBaseEnabled?: boolean;
+  analyticsSnapshot?: AnalyticalSnapshotInput;
 }
 
 type ServerStructuredMode = 'padrao' | 'atlas_maps' | 'saude_seguranca' | 'emergencia_tje';
@@ -260,17 +298,7 @@ function getGenAIClient(): GoogleGenAI {
 }
 
 function mapThinkingLevel(level: string): ThinkingLevel {
-  switch (level) {
-    case 'low':
-      return ThinkingLevel.LOW;
-    case 'medium':
-      return ThinkingLevel.MEDIUM;
-    case 'xhigh':
-      return 'XHIGH' as ThinkingLevel;
-    case 'high':
-    default:
-      return ThinkingLevel.HIGH;
-  }
+  return level === 'low' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
 }
 
 function extractTextFromSteps(steps: unknown[]): string {
@@ -737,11 +765,13 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
 class SimpleTtlCache<T> {
   private readonly store = new Map<string, { value: T; expiresAt: number }>();
   private readonly inFlight = new Map<string, Promise<T>>();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
 
-  constructor(
-    private readonly ttlMs: number,
-    private readonly maxEntries = 60
-  ) {}
+  constructor(ttlMs: number, maxEntries = 60) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
 
   get(key: string): T | undefined {
     const entry = this.store.get(key);
@@ -833,10 +863,7 @@ async function startServer() {
       }
 
       const ai = getGenAIClient();
-      const thinkingLevel =
-        typeof body.thinkingLevel === 'string' && VALID_THINKING_LEVELS.has(body.thinkingLevel)
-          ? body.thinkingLevel
-          : 'high';
+      const thinkingLevel = normalizeMagnosThinkingLevel(body.thinkingLevel, 'medium');
 
       const requestedMode: ServerStructuredMode =
         body.structuredMode === 'emergencia_tje'
@@ -876,9 +903,77 @@ async function startServer() {
               tjeCheck,
               body.healthSecurityContext
             );
+
+      const ragScope: 'padrao' | 'chatbot' =
+        body.rag?.scope === 'padrao' || body.rag?.scope === 'chatbot'
+          ? body.rag.scope
+          : requestedMode === 'padrao'
+          ? 'padrao'
+          : 'chatbot';
+
+      const requestedRagAgentIds = Array.isArray(body.rag?.agentIds)
+        ? body.rag.agentIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined;
+      const customRagAgents = Array.isArray(body.rag?.agents)
+        ? (body.rag.agents as ServerRagAgent[])
+        : undefined;
+      const customRagDocs = Array.isArray(body.rag?.documents)
+        ? (body.rag.documents as ServerRagDocument[])
+        : undefined;
+
+      const shouldRunRag =
+        Boolean(body.rag?.enabled) &&
+        ((requestedRagAgentIds && requestedRagAgentIds.length > 0) ||
+          (customRagAgents && customRagAgents.length > 0) ||
+          (customRagDocs && customRagDocs.length > 0));
+
+      let ragCitations: RagCitationResult[] = [];
+      let ragAppendix = '';
+      let ragUsedEmbeddings = false;
+
+      if (shouldRunRag) {
+        const ragResult = await retrieveRagContext({
+          query: input,
+          scope: ragScope,
+          agentIds: requestedRagAgentIds,
+          topK:
+            typeof body.rag?.topK === 'number' && Number.isFinite(body.rag.topK)
+              ? body.rag.topK
+              : 4,
+          useEmbeddings: body.rag?.useEmbeddings !== false,
+          customAgents: customRagAgents,
+          customDocuments: customRagDocs,
+          ai,
+          withRetry,
+        });
+        ragCitations = ragResult.citations;
+        ragUsedEmbeddings = ragResult.usedEmbeddings;
+        ragAppendix = buildRagSystemAppendix(
+          ragResult.consultedAgents,
+          ragResult.citations,
+          ragScope
+        );
+      }
+
+      const useAnalyticalBase =
+        body.analyticalBaseEnabled !== false &&
+        Boolean(body.analyticsSnapshot && typeof body.analyticsSnapshot === 'object');
+      const analyticalAppendix = useAnalyticalBase
+        ? buildAnalyticalPromptAppendix(
+            computeAnalyticalSummary(body.analyticsSnapshot),
+            thinkingLevel,
+            body.analyticsSnapshot
+          )
+        : '';
+
       const baseSystemInstruction =
         typeof body.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
-      const effectiveSystemInstruction = [baseSystemInstruction, structuredAppendix]
+      const effectiveSystemInstruction = [
+        baseSystemInstruction,
+        structuredAppendix,
+        analyticalAppendix,
+        ragAppendix,
+      ]
         .filter(Boolean)
         .join('\n\n');
 
@@ -948,6 +1043,9 @@ async function startServer() {
           outputText: response.text ?? '',
           steps: [],
           groundingLinks,
+          ragCitations,
+          ragUsedEmbeddings,
+          thinkingLevel,
           structuredMode: requestedMode,
           tjeVerified: requestedMode === 'emergencia_tje' && tjeCheck.valid,
           usage: usageMeta?.totalTokenCount
@@ -1013,12 +1111,582 @@ async function startServer() {
         outputText,
         steps: formattedSteps,
         groundingLinks: [],
+        ragCitations,
+        ragUsedEmbeddings,
+        thinkingLevel,
         structuredMode: requestedMode,
         tjeVerified: requestedMode === 'emergencia_tje' && tjeCheck.valid,
         usage: interactionObj.usage ?? null,
       });
     } catch (err: unknown) {
       sendGeminiErrorResponse(res, err, 'Erro ao comunicar com a API do Gemini.');
+    }
+  });
+
+  app.use('/api/rag', (req: Request, res: Response, next) => {
+    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/rag/agents', (req: Request, res: Response) => {
+    const includeDocs = req.query.includeDocs === '1' || req.query.includeDocs === 'true';
+    const agentId = typeof req.query.agentId === 'string' ? req.query.agentId.trim() : undefined;
+    const agents = listServerRagAgents();
+    const docs = listServerRagDocuments(agentId);
+    res.json({
+      agents,
+      documentsCount: docs.length,
+      documents: includeDocs ? docs : undefined,
+      endpoints: {
+        agents: '/api/rag/agents',
+        index: '/api/rag/index',
+        query: '/api/rag/query',
+        chat: '/api/rag/chat',
+        interaction: '/api/interaction',
+      },
+    });
+  });
+
+  app.post('/api/rag/agents', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        agent?: Partial<ServerRagAgent>;
+        documents?: Array<Partial<ServerRagDocument>>;
+        embedImmediately?: boolean;
+      };
+
+      const rawAgent = body.agent;
+      if (!rawAgent || typeof rawAgent.name !== 'string' || !rawAgent.name.trim()) {
+        res.status(400).json({ error: 'Informe agent.name válido para registrar o agente RAG.' });
+        return;
+      }
+
+      const agentId =
+        typeof rawAgent.id === 'string' && rawAgent.id.trim()
+          ? rawAgent.id.trim()
+          : `agent-${crypto.randomUUID().slice(0, 8)}`;
+
+      const normalizedDocs = Array.isArray(body.documents)
+        ? body.documents
+            .filter(
+              (d): d is Partial<ServerRagDocument> & { title: string; content: string } =>
+                Boolean(
+                  d &&
+                    typeof d.title === 'string' &&
+                    d.title.trim() &&
+                    typeof d.content === 'string' &&
+                    d.content.trim()
+                )
+            )
+            .map((d) => ({
+              id:
+                typeof d.id === 'string' && d.id.trim()
+                  ? d.id.trim()
+                  : `doc-${crypto.randomUUID().slice(0, 8)}`,
+              title: d.title,
+              category: d.category || 'Base RAG',
+              content: d.content,
+              sourceKind: d.sourceKind || 'api',
+            }))
+        : undefined;
+
+      const saved = upsertServerRagAgent(
+        {
+          id: agentId,
+          name: rawAgent.name,
+          description: rawAgent.description,
+          roleInstruction: rawAgent.roleInstruction,
+          targetScope: rawAgent.targetScope,
+          enabled: rawAgent.enabled,
+          isStarter: rawAgent.isStarter,
+        },
+        normalizedDocs
+      );
+
+      let embeddedChunks = 0;
+      let usedEmbeddings = false;
+      if (body.embedImmediately && saved.documents.length > 0) {
+        const chunkTexts: string[] = [];
+        for (const doc of saved.documents) {
+          for (const piece of chunkDocumentText(doc.content, 680, 110)) {
+            chunkTexts.push(`${doc.title} (${doc.category})\n${piece}`);
+          }
+        }
+        if (chunkTexts.length > 0) {
+          const ai = getGenAIClient();
+          const embedRes = await embedTextsBatch(ai, chunkTexts.slice(0, 24), withRetry);
+          usedEmbeddings = embedRes.usedModel;
+          embeddedChunks = embedRes.vectors.filter(Boolean).length;
+        }
+      }
+
+      res.json({
+        agent: saved.agent,
+        documents: saved.documents,
+        usedEmbeddings,
+        embeddedChunks,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, err, 'Erro ao registrar agente RAG na API.');
+    }
+  });
+
+  app.delete('/api/rag/agents/:agentId', (req: Request, res: Response) => {
+    const agentId = typeof req.params.agentId === 'string' ? req.params.agentId.trim() : '';
+    if (!agentId) {
+      res.status(400).json({ error: 'Identificador do agente ausente.' });
+      return;
+    }
+    const deleted = deleteServerRagAgent(agentId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Agente RAG não encontrado no servidor.' });
+      return;
+    }
+    res.json({ deleted: true, agentId });
+  });
+
+  app.post('/api/rag/index', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        agentId?: unknown;
+        docId?: unknown;
+        title?: unknown;
+        category?: unknown;
+        content?: unknown;
+        generateEmbeddings?: unknown;
+        saveToAgent?: unknown;
+      };
+
+      const content = typeof body.content === 'string' ? body.content.trim() : '';
+      const title =
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 160)
+          : 'Documento RAG';
+      const category =
+        typeof body.category === 'string' && body.category.trim()
+          ? body.category.trim().slice(0, 80)
+          : 'Conhecimento';
+
+      if (!content) {
+        res.status(400).json({ error: 'Informe o conteúdo textual para indexação RAG.' });
+        return;
+      }
+
+      const chunks = chunkDocumentText(content, 680, 110);
+      let usedEmbeddings = false;
+      let warning: string | undefined;
+      let embeddedFlags: boolean[] = chunks.map(() => false);
+
+      if (body.generateEmbeddings !== false && chunks.length > 0) {
+        const ai = getGenAIClient();
+        const embedRes = await embedTextsBatch(
+          ai,
+          chunks.map((c) => `${title} (${category})\n${c}`),
+          withRetry
+        );
+        usedEmbeddings = embedRes.usedModel;
+        warning = embedRes.warning;
+        embeddedFlags = embedRes.vectors.map((v) => Array.isArray(v) && v.length > 0);
+      }
+
+      if (body.saveToAgent && typeof body.agentId === 'string' && body.agentId.trim()) {
+        const existingAgent =
+          listServerRagAgents().find((a) => a.id === body.agentId) ?? {
+            id: body.agentId.trim(),
+            name: 'Agente RAG API',
+          };
+        upsertServerRagAgent(existingAgent, [
+          {
+            id:
+              typeof body.docId === 'string' && body.docId.trim()
+                ? body.docId.trim()
+                : `doc-${crypto.randomUUID().slice(0, 8)}`,
+            title,
+            category,
+            content,
+            sourceKind: 'api',
+          },
+        ]);
+      }
+
+      res.json({
+        title,
+        category,
+        chunkCount: chunks.length,
+        embeddingModel: 'gemini-embedding-2',
+        usedEmbeddings,
+        warning,
+        chunks: chunks.map((text, idx) => ({
+          index: idx,
+          chars: text.length,
+          embedded: embeddedFlags[idx],
+          preview: text.slice(0, 220),
+        })),
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, err, 'Erro ao indexar documento para RAG.');
+    }
+  });
+
+  app.post('/api/rag/query', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        query?: unknown;
+        input?: unknown;
+        scope?: unknown;
+        agentIds?: unknown;
+        topK?: unknown;
+        useEmbeddings?: unknown;
+        agents?: unknown;
+        documents?: unknown;
+      };
+
+      const query =
+        typeof body.query === 'string' && body.query.trim()
+          ? body.query.trim()
+          : typeof body.input === 'string'
+          ? body.input.trim()
+          : '';
+
+      if (!query) {
+        res.status(400).json({ error: 'Informe o campo query para consultar os agentes RAG.' });
+        return;
+      }
+
+      const scope =
+        body.scope === 'padrao' || body.scope === 'chatbot' ? body.scope : 'ambos';
+      const agentIds = Array.isArray(body.agentIds)
+        ? body.agentIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined;
+
+      const ai = body.useEmbeddings !== false ? getGenAIClient() : undefined;
+
+      const ragRes = await retrieveRagContext({
+        query,
+        scope,
+        agentIds,
+        topK:
+          typeof body.topK === 'number' && Number.isFinite(body.topK)
+            ? body.topK
+            : 4,
+        useEmbeddings: body.useEmbeddings !== false,
+        customAgents: Array.isArray(body.agents) ? (body.agents as ServerRagAgent[]) : undefined,
+        customDocuments: Array.isArray(body.documents)
+          ? (body.documents as ServerRagDocument[])
+          : undefined,
+        ai,
+        withRetry,
+      });
+
+      res.json({
+        query,
+        scope,
+        citations: ragRes.citations,
+        consultedAgents: ragRes.consultedAgents,
+        totalChunksSearched: ragRes.totalChunksSearched,
+        usedEmbeddings: ragRes.usedEmbeddings,
+        embeddingWarning: ragRes.embeddingWarning,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, err, 'Erro ao consultar agentes RAG.');
+    }
+  });
+
+  app.post('/api/rag/chat', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        query?: unknown;
+        input?: unknown;
+        mode?: unknown;
+        agentIds?: unknown;
+        topK?: unknown;
+        useEmbeddings?: unknown;
+        agents?: unknown;
+        documents?: unknown;
+        systemInstruction?: unknown;
+        history?: unknown;
+        previousInteractionId?: unknown;
+        thinkingLevel?: unknown;
+        analyticalBaseEnabled?: boolean;
+        analyticsSnapshot?: AnalyticalSnapshotInput;
+      };
+
+      const userQuery =
+        typeof body.input === 'string' && body.input.trim()
+          ? body.input.trim()
+          : typeof body.query === 'string'
+          ? body.query.trim()
+          : '';
+
+      if (!userQuery) {
+        res.status(400).json({ error: 'Informe input ou query para conversar com os agentes RAG.' });
+        return;
+      }
+
+      const mode: 'padrao' | 'chatbot' = body.mode === 'chatbot' ? 'chatbot' : 'padrao';
+      const thinkingLevel = normalizeMagnosThinkingLevel(body.thinkingLevel, 'medium');
+
+      const ai = getGenAIClient();
+      const agentIds = Array.isArray(body.agentIds)
+        ? body.agentIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined;
+
+      const ragRes = await retrieveRagContext({
+        query: userQuery,
+        scope: mode,
+        agentIds,
+        topK:
+          typeof body.topK === 'number' && Number.isFinite(body.topK)
+            ? body.topK
+            : 4,
+        useEmbeddings: body.useEmbeddings !== false,
+        customAgents: Array.isArray(body.agents) ? (body.agents as ServerRagAgent[]) : undefined,
+        customDocuments: Array.isArray(body.documents)
+          ? (body.documents as ServerRagDocument[])
+          : undefined,
+        ai,
+        withRetry,
+      });
+
+      const ragAppendix = buildRagSystemAppendix(ragRes.consultedAgents, ragRes.citations, mode);
+      const analyticalAppendix =
+        body.analyticalBaseEnabled !== false &&
+        body.analyticsSnapshot &&
+        typeof body.analyticsSnapshot === 'object'
+          ? buildAnalyticalPromptAppendix(
+              computeAnalyticalSummary(body.analyticsSnapshot),
+              thinkingLevel,
+              body.analyticsSnapshot
+            )
+          : '';
+      const baseInstruction =
+        typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+          ? body.systemInstruction.trim()
+          : mode === 'chatbot'
+          ? 'Você é o Chatbot API da plataforma IAI Magnos (Gemini). Responda em português do Brasil com objetividade, zero propaganda e fidelidade às fontes RAG e Base Analítica.'
+          : 'Você é a IAI Magnos na Conversa Padrão com agentes RAG e Base Analítica integrados. Responda em português do Brasil de forma natural, útil e fundamentada nos dados recuperados.';
+
+      const effectiveSystemInstruction = [baseInstruction, analyticalAppendix, ragAppendix]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const historyTurns: HistoryTurn[] = Array.isArray(body.history)
+        ? body.history
+            .filter(
+              (item): item is HistoryTurn =>
+                typeof item === 'object' &&
+                item !== null &&
+                ((item as HistoryTurn).role === 'user' || (item as HistoryTurn).role === 'model') &&
+                typeof (item as HistoryTurn).text === 'string' &&
+                (item as HistoryTurn).text.trim().length > 0
+            )
+            .slice(-12)
+        : [];
+
+      if (historyTurns.length > 0) {
+        const contents = [
+          ...historyTurns.map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
+          { role: 'user' as const, parts: [{ text: userQuery }] },
+        ];
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: MODEL_NAME,
+            contents,
+            config: {
+              systemInstruction: effectiveSystemInstruction,
+              thinkingConfig: {
+                thinkingLevel: mapThinkingLevel(thinkingLevel),
+              },
+            },
+          })
+        );
+        const usageMeta = response.usageMetadata;
+        res.json({
+          mode,
+          thinkingLevel,
+          outputText: response.text ?? '',
+          citations: ragRes.citations,
+          consultedAgents: ragRes.consultedAgents,
+          totalChunksSearched: ragRes.totalChunksSearched,
+          usedEmbeddings: ragRes.usedEmbeddings,
+          embeddingWarning: ragRes.embeddingWarning,
+          usage: usageMeta?.totalTokenCount
+            ? {
+                total_tokens: usageMeta.totalTokenCount,
+                input_tokens: usageMeta.promptTokenCount,
+                output_tokens: usageMeta.candidatesTokenCount,
+              }
+            : null,
+        });
+        return;
+      }
+
+      const interactionParams: Record<string, unknown> = {
+        model: MODEL_NAME,
+        input: userQuery,
+        system_instruction: effectiveSystemInstruction,
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+      };
+      if (typeof body.previousInteractionId === 'string' && body.previousInteractionId.trim()) {
+        interactionParams.previous_interaction_id = body.previousInteractionId.trim();
+      }
+
+      const interaction = await withRetry(() =>
+        ai.interactions.create(interactionParams as Parameters<typeof ai.interactions.create>[0])
+      );
+      const interactionObj = interaction as unknown as Record<string, unknown>;
+      const steps = Array.isArray(interactionObj.steps) ? interactionObj.steps : [];
+      const outputText =
+        typeof interactionObj.output_text === 'string' && interactionObj.output_text.trim()
+          ? interactionObj.output_text
+          : extractTextFromSteps(steps);
+
+      res.json({
+        id: typeof interactionObj.id === 'string' ? interactionObj.id : undefined,
+        mode,
+        thinkingLevel,
+        outputText,
+        citations: ragRes.citations,
+        consultedAgents: ragRes.consultedAgents,
+        totalChunksSearched: ragRes.totalChunksSearched,
+        usedEmbeddings: ragRes.usedEmbeddings,
+        embeddingWarning: ragRes.embeddingWarning,
+        usage: interactionObj.usage ?? null,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, err, 'Erro ao executar conversa via API RAG.');
+    }
+  });
+
+  const analyticalQueryCache = new SimpleTtlCache<{
+    answer: string;
+    model: 'gemini-4-hydrogen';
+    reasoningLevel: 'low' | 'medium';
+    reasoningReason: string;
+    summary: AnalyticalSummaryReport;
+    usage: { total_tokens?: number; input_tokens?: number; output_tokens?: number } | null;
+  }>(4 * 60 * 1000, 45);
+
+  app.use('/api/analytics', (req: Request, res: Response, next) => {
+    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/analytics/summary', (_req: Request, res: Response) => {
+    const ragDocs = listServerRagDocuments();
+    const summary = computeAnalyticalSummary({
+      ragDocuments: ragDocs,
+    });
+    res.json(summary);
+  });
+
+  app.post('/api/analytics/summary', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { snapshot?: AnalyticalSnapshotInput };
+    const snapshot = body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : {};
+    const serverRagDocs = listServerRagDocuments();
+    const mergedDocs = Array.isArray(snapshot.ragDocuments)
+      ? snapshot.ragDocuments
+      : serverRagDocs;
+    const summary = computeAnalyticalSummary({
+      ...snapshot,
+      ragDocuments: mergedDocs,
+    });
+    res.json(summary);
+  });
+
+  app.post('/api/analytics/query', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        question?: unknown;
+        reasoningMode?: unknown;
+        snapshot?: AnalyticalSnapshotInput;
+      };
+
+      const question = typeof body.question === 'string' ? body.question.trim() : '';
+      if (!question) {
+        res.status(400).json({ error: 'Informe uma pergunta analítica para consultar a Base Analítica.' });
+        return;
+      }
+
+      const requestedMode: AnalyticalReasoningMode =
+        body.reasoningMode === 'low' || body.reasoningMode === 'medium'
+          ? body.reasoningMode
+          : 'auto';
+      const calibration = calibrateAnalyticalReasoningLevel(question, requestedMode);
+
+      const snapshot = body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : {};
+      const mergedDocs = Array.isArray(snapshot.ragDocuments)
+        ? snapshot.ragDocuments
+        : listServerRagDocuments();
+      const effectiveSnapshot: AnalyticalSnapshotInput = {
+        ...snapshot,
+        ragDocuments: mergedDocs,
+      };
+      const summary = computeAnalyticalSummary(effectiveSnapshot);
+      const analyticalAppendix = buildAnalyticalPromptAppendix(
+        summary,
+        calibration.level,
+        effectiveSnapshot
+      );
+
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ q: question.toLowerCase(), lvl: calibration.level, fp: summary.fingerprint }))
+        .digest('hex');
+
+      const result = await analyticalQueryCache.getOrCompute(cacheKey, async () => {
+        const ai = getGenAIClient();
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: question,
+            config: {
+              systemInstruction: [
+                'Você é a IA Magnos (pertencente ao ecossistema Gemini), operando em modo analítico de dados em português do Brasil.',
+                'Regras: responda apenas com números, percentuais, matrizes e fatos verificáveis na Base Analítica de Dados fornecida abaixo, sem propaganda e sem inventar registros ausentes.',
+                analyticalAppendix,
+              ].join('\n\n'),
+              thinkingConfig: {
+                thinkingLevel: mapThinkingLevel(calibration.level),
+              },
+            },
+          })
+        );
+
+        const usageMeta = response.usageMetadata;
+        return {
+          answer: (response.text ?? '').trim() || '(Sem resposta analítica do modelo)',
+          model: MODEL_NAME as 'gemini-4-hydrogen',
+          reasoningLevel: calibration.level,
+          reasoningReason: calibration.reason,
+          summary,
+          usage: usageMeta?.totalTokenCount
+            ? {
+                total_tokens: usageMeta.totalTokenCount,
+                input_tokens: usageMeta.promptTokenCount,
+                output_tokens: usageMeta.candidatesTokenCount,
+              }
+            : null,
+        };
+      });
+
+      res.json(result);
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, err, 'Erro ao processar consulta na Base Analítica de Dados.');
     }
   });
 
@@ -1589,10 +2257,17 @@ async function startServer() {
     sendLegalPage(req, res, 'google-docs');
   });
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1604,7 +2279,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`IAI Magnos server running at http://localhost:${PORT}`);
   });
 }

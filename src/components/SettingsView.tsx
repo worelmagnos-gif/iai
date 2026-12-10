@@ -105,6 +105,8 @@ interface SettingsViewProps {
   activeSurface?: 'site' | 'mobile';
   onChangeSurfacePreference?: (mode: AppSurfaceMode) => void;
   onOpenLegal?: (docTab?: LegalDocTab) => void;
+  showRagButtonInChat?: boolean;
+  onToggleShowRagButton?: (show: boolean) => void;
 }
 
 export function SettingsView({
@@ -123,6 +125,8 @@ export function SettingsView({
   activeSurface = 'site',
   onChangeSurfacePreference,
   onOpenLegal,
+  showRagButtonInChat = true,
+  onToggleShowRagButton,
 }: SettingsViewProps) {
   const isSiteSurface = activeSurface === 'site';
 
@@ -868,7 +872,7 @@ export function SettingsView({
           </button>
         </div>
 
-        {(onChangeSurfacePreference || onOpenLegal) && (
+        {(onChangeSurfacePreference || onOpenLegal || onToggleShowRagButton) && (
           <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -912,6 +916,41 @@ export function SettingsView({
                     <span>{opt.label}</span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {onToggleShowRagButton && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Botão Agentes RAG na barra de Conversas
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Ative ou oculte o botão rápido de Agentes RAG e API no topo das conversas e do chatbot.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleShowRagButton(!showRagButtonInChat)}
+                  aria-pressed={showRagButtonInChat}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    showRagButtonInChat
+                      ? 'border-blue-700 bg-blue-700 text-white hover:bg-blue-800'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {showRagButtonInChat ? (
+                    <>
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Botão Agentes RAG: Ativo (Clique para ocultar)</span>
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Botão Agentes RAG: Oculto (Clique para ativar)</span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
 

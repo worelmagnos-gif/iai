@@ -3,6 +3,7 @@ import {
   Briefcase,
   ChevronDown,
   ChevronLeft,
+  Code2,
   Compass,
   FileText,
   Globe,
@@ -58,6 +59,7 @@ const TAB_TITLES: Record<WorkspaceTab, string> = {
   business: 'Empresas & Setor',
   urgency: 'Urgências',
   persona: 'Persona',
+  api_rag: 'API & Agentes RAG',
   settings: 'Configurações',
   legal: 'Termos & Privacidade',
 };
@@ -88,6 +90,7 @@ export function MobileAppShell({
     activeTab === 'activities' ||
     activeTab === 'civic_culture' ||
     activeTab === 'persona' ||
+    activeTab === 'api_rag' ||
     activeTab === 'settings' ||
     activeTab === 'legal';
 
@@ -318,6 +321,7 @@ export function MobileAppShell({
                     { id: 'business', label: 'Empresas e Rede Setorial', icon: Briefcase },
                     { id: 'activities', label: 'Atividades Inclusivas e Voz', icon: Accessibility },
                     { id: 'civic_culture', label: 'Órgãos Públicos e Cultura', icon: Landmark },
+                    { id: 'api_rag', label: 'API, Agentes RAG & Host', icon: Code2 },
                     { id: 'persona', label: 'Persona e Instruções', icon: Sparkles },
                     { id: 'settings', label: 'Configurações da Conta', icon: Settings },
                   ] as const

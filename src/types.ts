@@ -1,4 +1,5 @@
-export type ThinkingLevelOption = 'low' | 'medium' | 'high' | 'xhigh';
+export type ThinkingLevelOption = 'low' | 'medium';
+export type AnalyticalReasoningMode = 'auto' | 'low' | 'medium';
 
 export type WorkspaceTab =
   | 'chat'
@@ -11,6 +12,7 @@ export type WorkspaceTab =
   | 'business'
   | 'urgency'
   | 'persona'
+  | 'api_rag'
   | 'settings'
   | 'legal';
 
@@ -403,6 +405,7 @@ export interface PersonaConfig {
   businessMatchingEnabled: boolean;
   additionalInstruction: string;
   thinkingLevel: ThinkingLevelOption;
+  analyticalBaseEnabled?: boolean;
   tools: ToolSettings;
 }
 
@@ -430,13 +433,138 @@ export interface TokenUsage {
   output_tokens?: number;
 }
 
+export type RagTargetScope = 'ambos' | 'padrao' | 'chatbot';
+
+export type RagDocumentSource =
+  | 'manual'
+  | 'arquivo'
+  | 'hub_contatos'
+  | 'rede_setorial'
+  | 'atlas'
+  | 'comunicar'
+  | 'api';
+
+export interface RagAgent {
+  id: string;
+  ownerId?: string;
+  name: string;
+  description: string;
+  roleInstruction: string;
+  targetScope: RagTargetScope;
+  enabled: boolean;
+  isStarter?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RagKnowledgeDoc {
+  id: string;
+  ownerId?: string;
+  agentId: string;
+  title: string;
+  category: string;
+  content: string;
+  sourceKind: RagDocumentSource;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RagCitation {
+  chunkId: string;
+  docId: string;
+  agentId: string;
+  agentName: string;
+  docTitle: string;
+  category: string;
+  score: number;
+  lexicalScore?: number;
+  semanticScore?: number | null;
+  excerpt: string;
+}
+
+export interface AnalyticalOverviewMetrics {
+  totalAnalyticalRecords: number;
+  contactsCount: number;
+  contactsOferta: number;
+  contactsDemanda: number;
+  contactsUtilidade: number;
+  activeSectorRecords: number;
+  sectorDemandas: number;
+  sectorCapacidades: number;
+  sectorContatosDiretos: number;
+  sectorUrgentes: number;
+  demandCapacityGap: number;
+  avgDemandWindowHours: number | null;
+  openUrgenciesCount: number;
+  criticalUrgenciesCount: number;
+  activeAtlasNodesCount: number;
+  activeCommThreadsCount: number;
+  whatsappEnabledCommCount: number;
+  ragDocumentsCount: number;
+  analyticalDocsCount: number;
+}
+
+export interface AnalyticalRamoBreakdown {
+  ramo: string;
+  demandas: number;
+  capacidades: number;
+  contatosDiretos: number;
+  urgentes: number;
+  avgDurationHours: number | null;
+}
+
+export interface AnalyticalRegionBreakdown {
+  region: string;
+  totalRegistros: number;
+  urgenciasAbertas: number;
+  nosAtlas: number;
+}
+
+export interface AnalyticalCommAreaBreakdown {
+  area: string;
+  totalMensagens: number;
+  comWhatsapp: number;
+}
+
+export interface AnalyticalSummaryReport {
+  generatedAt: string;
+  fingerprint: string;
+  model: 'gemini-4-hydrogen';
+  reasoningPolicy: {
+    allowedLevels: ['low', 'medium'];
+    defaultLevel: ThinkingLevelOption;
+    description: string;
+  };
+  overview: AnalyticalOverviewMetrics;
+  byRamo: AnalyticalRamoBreakdown[];
+  byRegion: AnalyticalRegionBreakdown[];
+  byCommunicationArea: AnalyticalCommAreaBreakdown[];
+  customDatasetsPreview: Array<{
+    title: string;
+    category: string;
+    chars: number;
+    preview: string;
+  }>;
+}
+
+export interface AnalyticalQueryResult {
+  answer: string;
+  model: 'gemini-4-hydrogen';
+  reasoningLevel: ThinkingLevelOption;
+  reasoningReason: string;
+  summary: AnalyticalSummaryReport;
+  usage?: TokenUsage | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  thinkingLevel?: ThinkingLevelOption;
   steps?: InteractionStep[];
   groundingLinks?: GroundingLink[];
+  ragCitations?: RagCitation[];
   usage?: TokenUsage | null;
   error?: string;
 }
@@ -549,7 +677,8 @@ export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   localServicesEnabled: true,
   businessMatchingEnabled: true,
   additionalInstruction: 'Sou seu auxílio na língua portuguesa brasileira.',
-  thinkingLevel: 'high',
+  thinkingLevel: 'medium',
+  analyticalBaseEnabled: true,
   tools: {
     googleMaps: true,
     codeExecution: false,

@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivitiesView } from './components/ActivitiesView';
+import { ApiRagWorkspaceView } from './components/ApiRagWorkspaceView';
 import { AppLockGate } from './components/AppLockGate';
 import { AtlasMapsNetworkPanel } from './components/AtlasMapsNetworkPanel';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
@@ -35,6 +36,7 @@ import {
   loadSavedIaList,
   type AccessLockConfig,
 } from './services/accessLockService';
+import { buildAnalyticalSnapshotPayload } from './services/analyticsService';
 import {
   closeAtlasAccessNodeRemote,
   deleteAtlasAccessNodeRemote,
@@ -70,6 +72,21 @@ import {
   subscribeMyNetworkPosts,
   subscribeRegionalNetworkPosts,
 } from './services/networkService';
+import {
+  deleteUserRagAgentFromCloud,
+  deleteUserRagDocFromCloud,
+  getStarterRagAgents,
+  getStarterRagDocuments,
+  loadLocalRagAgents,
+  loadLocalRagDocuments,
+  saveLocalRagAgents,
+  saveLocalRagDocuments,
+  saveUserRagAgentToCloud,
+  saveUserRagDocToCloud,
+  subscribeUserRagAgents,
+  subscribeUserRagDocuments,
+  syncRagAgentToApiServer,
+} from './services/ragAgentService';
 import {
   subscribeSectorNetworks,
   subscribeSectorRecords,
@@ -119,10 +136,13 @@ import type {
   NetworkPost,
   PersonaConfig,
   QueuedAiQuestion,
+  RagAgent,
+  RagKnowledgeDoc,
   SavedIaSummary,
   SectorNetwork,
   SectorRecord,
   StructuredChatMode,
+  ThinkingLevelOption,
   TjeAuthorization,
   TjeAuthorizationScope,
   TriageSeverity,
@@ -146,6 +166,9 @@ const STORAGE_PERSONA_KEY = 'iai_magnos_persona_v2';
 const STORAGE_CONTACTS_KEY = 'iai_magnos_contacts_v1';
 const STORAGE_REGION_LOCATOR_KEY = 'iai_magnos_region_locator_v1';
 const STORAGE_QUEUED_QUESTIONS_KEY = 'iai_magnos_queued_questions_v1';
+const STORAGE_RAG_ENABLED_KEY = 'iai_magnos_rag_enabled_v1';
+const STORAGE_RAG_EMBEDDINGS_KEY = 'iai_magnos_rag_embeddings_v1';
+const STORAGE_SHOW_RAG_BUTTON_KEY = 'iai_magnos_show_rag_button_v1';
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 
 function createEmptyConversation(): Conversation {
@@ -187,9 +210,14 @@ function loadInitialPersona(): PersonaConfig {
         parsed.additionalInstruction === PREVIOUS_DEFAULT_INSTRUCTION
           ? DEFAULT_PERSONA_CONFIG.additionalInstruction
           : parsed.additionalInstruction;
+      const rawThinking = (parsed.thinkingLevel as string | undefined)?.toLowerCase();
+      const clampedThinkingLevel: ThinkingLevelOption =
+        rawThinking === 'low' ? 'low' : 'medium';
       return {
         ...DEFAULT_PERSONA_CONFIG,
         ...parsed,
+        thinkingLevel: clampedThinkingLevel,
+        analyticalBaseEnabled: parsed.analyticalBaseEnabled ?? true,
         additionalInstruction: migratedInstruction,
         tools: {
           ...DEFAULT_PERSONA_CONFIG.tools,
@@ -259,6 +287,8 @@ export default function App() {
       {
         steps?: ChatMessage['steps'];
         groundingLinks?: ChatMessage['groundingLinks'];
+        ragCitations?: ChatMessage['ragCitations'];
+        thinkingLevel?: ChatMessage['thinkingLevel'];
         usage?: ChatMessage['usage'];
       }
     >
@@ -366,6 +396,31 @@ export default function App() {
     loadInitialQueuedQuestions
   );
   const [isProcessingQueue, setIsProcessingQueue] = useState(false);
+  const [ragEnabled, setRagEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_RAG_ENABLED_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [ragUseEmbeddings, setRagUseEmbeddings] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_RAG_EMBEDDINGS_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [showRagButtonInChat, setShowRagButtonInChat] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SHOW_RAG_BUTTON_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [localRagAgents, setLocalRagAgents] = useState<RagAgent[]>(loadLocalRagAgents);
+  const [remoteRagAgents, setRemoteRagAgents] = useState<RagAgent[]>([]);
+  const [localRagDocs, setLocalRagDocs] = useState<RagKnowledgeDoc[]>(loadLocalRagDocuments);
+  const [remoteRagDocs, setRemoteRagDocs] = useState<RagKnowledgeDoc[]>([]);
 
   useEffect(() => {
     const onQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -424,6 +479,38 @@ export default function App() {
   useEffect(() => {
     saveLocalCommunicationReplies(localCommReplies);
   }, [localCommReplies]);
+
+  useEffect(() => {
+    saveLocalRagAgents(localRagAgents);
+  }, [localRagAgents]);
+
+  useEffect(() => {
+    saveLocalRagDocuments(localRagDocs);
+  }, [localRagDocs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_RAG_ENABLED_KEY, ragEnabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+  }, [ragEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_RAG_EMBEDDINGS_KEY, ragUseEmbeddings ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+  }, [ragUseEmbeddings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SHOW_RAG_BUTTON_KEY, showRagButtonInChat ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+  }, [showRagButtonInChat]);
 
   useEffect(() => {
     try {
@@ -575,6 +662,18 @@ export default function App() {
       (err) => setFatalError(err)
     );
 
+    const unsubRagAgents = subscribeUserRagAgents(
+      authUser.uid,
+      (items) => setRemoteRagAgents(items),
+      (err) => setFatalError(err)
+    );
+
+    const unsubRagDocs = subscribeUserRagDocuments(
+      authUser.uid,
+      (items) => setRemoteRagDocs(items),
+      (err) => setFatalError(err)
+    );
+
     return () => {
       unsubContacts();
       unsubConvs();
@@ -587,6 +686,8 @@ export default function App() {
       unsubEmergencyProtocols();
       unsubAtlasNodes();
       unsubCommMessages();
+      unsubRagAgents();
+      unsubRagDocs();
     };
   }, [authUser]);
 
@@ -738,6 +839,20 @@ export default function App() {
       ...localCommMessages.filter((l) => !seen.has(l.id)),
     ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [authUser, remoteCommMessages, localCommMessages]);
+
+  const ragAgents: RagAgent[] = useMemo(() => {
+    if (!authUser) return localRagAgents;
+    const seen = new Set(remoteRagAgents.map((a) => a.id));
+    const starters = getStarterRagAgents().filter((s) => !seen.has(s.id));
+    return [...remoteRagAgents, ...starters];
+  }, [authUser, remoteRagAgents, localRagAgents]);
+
+  const ragDocuments: RagKnowledgeDoc[] = useMemo(() => {
+    if (!authUser) return localRagDocs;
+    const seen = new Set(remoteRagDocs.map((d) => d.id));
+    const starters = getStarterRagDocuments().filter((s) => !seen.has(s.id));
+    return [...remoteRagDocs, ...starters];
+  }, [authUser, remoteRagDocs, localRagDocs]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? conversations[0],
@@ -1204,6 +1319,93 @@ export default function App() {
     }
   }, []);
 
+  const handleSaveRagAgent = useCallback(
+    async (
+      agentInput: Omit<RagAgent, 'createdAt' | 'updatedAt' | 'ownerId'>,
+      isExisting: boolean
+    ) => {
+      const now = new Date().toISOString();
+      const nextAgent: RagAgent = {
+        ...agentInput,
+        ownerId: authUser?.uid || 'local',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (authUser) {
+        const existsRemote = remoteRagAgents.some((a) => a.id === agentInput.id);
+        await saveUserRagAgentToCloud(authUser.uid, {
+          ...agentInput,
+          isExisting: isExisting && existsRemote,
+        });
+      } else {
+        setLocalRagAgents((prev) => {
+          const exists = prev.some((a) => a.id === agentInput.id);
+          return exists
+            ? prev.map((a) => (a.id === agentInput.id ? { ...a, ...nextAgent } : a))
+            : [nextAgent, ...prev];
+        });
+      }
+      void syncRagAgentToApiServer(nextAgent, ragDocuments, false).catch(() => undefined);
+    },
+    [authUser, remoteRagAgents, ragDocuments]
+  );
+
+  const handleDeleteRagAgent = useCallback(
+    async (agentId: string) => {
+      if (authUser) {
+        await deleteUserRagAgentFromCloud(authUser.uid, agentId);
+      } else {
+        setLocalRagAgents((prev) => prev.filter((a) => a.id !== agentId));
+        setLocalRagDocs((prev) => prev.filter((d) => d.agentId !== agentId));
+      }
+      void fetch(`/api/rag/agents/${encodeURIComponent(agentId)}`, {
+        method: 'DELETE',
+      }).catch(() => undefined);
+    },
+    [authUser]
+  );
+
+  const handleSaveRagDocument = useCallback(
+    async (
+      docInput: Omit<RagKnowledgeDoc, 'createdAt' | 'updatedAt' | 'ownerId'>,
+      isExisting: boolean
+    ) => {
+      const now = new Date().toISOString();
+      const nextDoc: RagKnowledgeDoc = {
+        ...docInput,
+        ownerId: authUser?.uid || 'local',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (authUser) {
+        const existsRemote = remoteRagDocs.some((d) => d.id === docInput.id);
+        await saveUserRagDocToCloud(authUser.uid, {
+          ...docInput,
+          isExisting: isExisting && existsRemote,
+        });
+      } else {
+        setLocalRagDocs((prev) => {
+          const exists = prev.some((d) => d.id === docInput.id);
+          return exists
+            ? prev.map((d) => (d.id === docInput.id ? { ...d, ...nextDoc } : d))
+            : [nextDoc, ...prev];
+        });
+      }
+    },
+    [authUser, remoteRagDocs]
+  );
+
+  const handleDeleteRagDocument = useCallback(
+    async (docId: string) => {
+      if (authUser) {
+        await deleteUserRagDocFromCloud(authUser.uid, docId);
+      } else {
+        setLocalRagDocs((prev) => prev.filter((d) => d.id !== docId));
+      }
+    },
+    [authUser]
+  );
+
   const handleCreateConversation = useCallback(
     (customTitle?: string): string => {
       const next = createEmptyConversation();
@@ -1324,6 +1526,31 @@ export default function App() {
             ? { ...baseTools, googleMaps: true }
             : baseTools;
 
+        const ragScope: 'padrao' | 'chatbot' =
+          effectiveStructuredMode === 'padrao' ? 'padrao' : 'chatbot';
+        const matchingRagAgents = ragEnabled
+          ? ragAgents.filter(
+              (a) =>
+                a.enabled &&
+                (a.targetScope === 'ambos' || a.targetScope === ragScope)
+            )
+          : [];
+
+        const analyticalBaseEnabled = persona.analyticalBaseEnabled !== false;
+        const normalizedThinkingLevel: ThinkingLevelOption =
+          persona.thinkingLevel === 'low' ? 'low' : 'medium';
+        const analyticsSnapshot = analyticalBaseEnabled
+          ? buildAnalyticalSnapshotPayload({
+              regionLabel: detectedRegion?.label || persona.referenceRegion || undefined,
+              contacts,
+              sectorRecords,
+              urgentItems,
+              atlasNodes,
+              communicationMessages,
+              ragDocuments,
+            })
+          : undefined;
+
         const response = await fetch('/api/interaction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1332,7 +1559,9 @@ export default function App() {
             previousInteractionId,
             history,
             systemInstruction: buildSystemInstruction(persona, contacts, sectorRecords),
-            thinkingLevel: persona.thinkingLevel,
+            thinkingLevel: normalizedThinkingLevel,
+            analyticalBaseEnabled,
+            analyticsSnapshot,
             structuredMode: effectiveStructuredMode,
             tjeAuthorization:
               effectiveStructuredMode === 'emergencia_tje' && activeTjeAuth
@@ -1361,6 +1590,20 @@ export default function App() {
                 : undefined,
             location: userLocation ?? undefined,
             tools: effectiveTools,
+            rag:
+              matchingRagAgents.length > 0
+                ? {
+                    enabled: true,
+                    scope: ragScope,
+                    agentIds: matchingRagAgents.map((a) => a.id),
+                    topK: 4,
+                    useEmbeddings: ragUseEmbeddings,
+                    agents: matchingRagAgents,
+                    documents: ragDocuments.filter((d) =>
+                      matchingRagAgents.some((a) => a.id === d.agentId)
+                    ),
+                  }
+                : undefined,
           }),
         });
 
@@ -1369,6 +1612,8 @@ export default function App() {
           outputText?: string;
           steps?: ChatMessage['steps'];
           groundingLinks?: ChatMessage['groundingLinks'];
+          ragCitations?: ChatMessage['ragCitations'];
+          thinkingLevel?: ThinkingLevelOption;
           usage?: ChatMessage['usage'];
         }>(response, 'Não foi possível obter resposta da IAI Magnos.');
 
@@ -1379,6 +1624,8 @@ export default function App() {
           timestamp: new Date().toISOString(),
           steps: data.steps ?? [],
           groundingLinks: data.groundingLinks ?? [],
+          ragCitations: data.ragCitations ?? [],
+          thinkingLevel: data.thinkingLevel ?? normalizedThinkingLevel,
           usage: data.usage ?? null,
         };
 
@@ -1386,6 +1633,8 @@ export default function App() {
           messageExtrasRef.current.set(assistantMessage.id, {
             steps: assistantMessage.steps,
             groundingLinks: assistantMessage.groundingLinks,
+            ragCitations: assistantMessage.ragCitations,
+            thinkingLevel: assistantMessage.thinkingLevel,
             usage: assistantMessage.usage,
           });
           await saveConversationMessage(
@@ -1466,12 +1715,18 @@ export default function App() {
       persona,
       contacts,
       sectorRecords,
+      urgentItems,
+      communicationMessages,
       userLocation,
       structuredMode,
       activeTjeAuth,
       healthSecurityContext,
       detectedRegion?.label,
       atlasNodes,
+      ragEnabled,
+      ragUseEmbeddings,
+      ragAgents,
+      ragDocuments,
     ]
   );
 
@@ -2316,6 +2571,19 @@ export default function App() {
                 onRunSingleQueuedQuestion={handleRunSingleQueuedQuestion}
                 onRunAllPendingQuestions={handleRunAllPendingQuestions}
                 onAskAiAboutCommMessage={handleAskAiAboutCommMessage}
+                ragEnabled={ragEnabled}
+                ragUseEmbeddings={ragUseEmbeddings}
+                ragAgents={ragAgents}
+                ragDocuments={ragDocuments}
+                onToggleRagEnabled={setRagEnabled}
+                onToggleUseEmbeddings={setRagUseEmbeddings}
+                onSaveRagAgent={handleSaveRagAgent}
+                onDeleteRagAgent={handleDeleteRagAgent}
+                onSaveRagDocument={handleSaveRagDocument}
+                onDeleteRagDocument={handleDeleteRagDocument}
+                showRagButtonInChat={showRagButtonInChat}
+                onToggleShowRagButton={setShowRagButtonInChat}
+                onOpenApiStudio={() => setActiveTab('api_rag')}
               />
             )}
             {activeTab === 'atlas' && (
@@ -2553,6 +2821,30 @@ export default function App() {
                 onOpenIaSwitcher={() => handleOpenAuthModal('register')}
               />
             )}
+            {activeTab === 'api_rag' && (
+              <ApiRagWorkspaceView
+                persona={persona}
+                contacts={contacts}
+                sectorRecords={sectorRecords}
+                urgentItems={urgentItems}
+                atlasNodes={atlasNodes}
+                communicationMessages={communicationMessages}
+                ragEnabled={ragEnabled}
+                ragUseEmbeddings={ragUseEmbeddings}
+                ragAgents={ragAgents}
+                ragDocuments={ragDocuments}
+                onToggleRagEnabled={setRagEnabled}
+                onToggleUseEmbeddings={setRagUseEmbeddings}
+                onSaveAgent={handleSaveRagAgent}
+                onDeleteAgent={handleDeleteRagAgent}
+                onSaveDocument={handleSaveRagDocument}
+                onDeleteDocument={handleDeleteRagDocument}
+                onUpdatePersona={setPersona}
+                onAskInChat={handleTestPromptInChat}
+                showRagButtonInChat={showRagButtonInChat}
+                onToggleShowRagButton={setShowRagButtonInChat}
+              />
+            )}
             {activeTab === 'settings' && (
               <SettingsView
                 authUser={authUser}
@@ -2570,6 +2862,8 @@ export default function App() {
                 activeSurface={activeSurface}
                 onChangeSurfacePreference={setSurfacePreference}
                 onOpenLegal={handleOpenLegal}
+                showRagButtonInChat={showRagButtonInChat}
+                onToggleShowRagButton={setShowRagButtonInChat}
               />
             )}
             {activeTab === 'legal' && <LegalDocsView initialTab={legalInitialTab} />}

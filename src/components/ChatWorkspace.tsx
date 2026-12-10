@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -6,6 +7,7 @@ import {
   Code2,
   Compass,
   Copy,
+  Database,
   ExternalLink,
   Globe,
   Link2,
@@ -23,6 +25,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { AtlasMapsNetworkPanel } from './AtlasMapsNetworkPanel';
 import { ConversationManagerPanel } from './ConversationManagerPanel';
+import { RagAgentsApiPanel } from './RagAgentsApiPanel';
 import {
   StructuredHealthSecurityPanel,
   type StructuredProtocolSubmitPayload,
@@ -39,6 +42,9 @@ import type {
   InteractionStep,
   PersonaConfig,
   QueuedAiQuestion,
+  RagAgent,
+  RagCitation,
+  RagKnowledgeDoc,
   SectorRecord,
   StructuredChatMode,
   ThinkingLevelOption,
@@ -111,13 +117,30 @@ interface ChatWorkspaceProps {
   onRunSingleQueuedQuestion: (questionId: string) => void;
   onRunAllPendingQuestions: (conversationId?: string) => void;
   onAskAiAboutCommMessage: (msg: CommunicationMessage, targetConversationId: string) => void;
+  ragEnabled: boolean;
+  ragUseEmbeddings: boolean;
+  ragAgents: RagAgent[];
+  ragDocuments: RagKnowledgeDoc[];
+  onToggleRagEnabled: (enabled: boolean) => void;
+  onToggleUseEmbeddings: (use: boolean) => void;
+  onSaveRagAgent: (
+    agent: Omit<RagAgent, 'createdAt' | 'updatedAt' | 'ownerId'>,
+    isExisting: boolean
+  ) => Promise<void> | void;
+  onDeleteRagAgent: (agentId: string) => Promise<void> | void;
+  onSaveRagDocument: (
+    doc: Omit<RagKnowledgeDoc, 'createdAt' | 'updatedAt' | 'ownerId'>,
+    isExisting: boolean
+  ) => Promise<void> | void;
+  onDeleteRagDocument: (docId: string) => Promise<void> | void;
+  showRagButtonInChat?: boolean;
+  onToggleShowRagButton?: (show: boolean) => void;
+  onOpenApiStudio?: () => void;
 }
 
 const THINKING_OPTIONS: Array<{ value: ThinkingLevelOption; label: string }> = [
   { value: 'low', label: 'Baixo' },
   { value: 'medium', label: 'Médio' },
-  { value: 'high', label: 'Alto' },
-  { value: 'xhigh', label: 'Máximo' },
 ];
 
 function formatTime(iso: string): string {
@@ -223,6 +246,53 @@ function GroundingLinksList({
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function RagCitationsDisclosure({ citations }: { citations: RagCitation[] }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!citations || citations.length === 0) return null;
+
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-2.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex min-h-[32px] items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+        )}
+        <Database className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Fontes RAG consultadas</span>
+        <span className="text-slate-400 tabular-nums">({citations.length})</span>
+      </button>
+
+      {expanded && (
+        <ul className="mt-2 space-y-2" role="list">
+          {citations.map((cit) => (
+            <li
+              key={cit.chunkId}
+              className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  {cit.agentName} · {cit.docTitle}
+                </span>
+                <span className="text-[11px] font-medium text-blue-700 tabular-nums">
+                  {cit.category} · {Math.round(cit.score * 100)}%
+                </span>
+              </div>
+              <p className="mt-1 text-slate-600 leading-relaxed whitespace-pre-wrap">
+                {cit.excerpt}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -390,18 +460,45 @@ export function ChatWorkspace({
   onRunSingleQueuedQuestion,
   onRunAllPendingQuestions,
   onAskAiAboutCommMessage,
+  ragEnabled,
+  ragUseEmbeddings,
+  ragAgents,
+  ragDocuments,
+  onToggleRagEnabled,
+  onToggleUseEmbeddings,
+  onSaveRagAgent,
+  onDeleteRagAgent,
+  onSaveRagDocument,
+  onDeleteRagDocument,
+  showRagButtonInChat = true,
+  onToggleShowRagButton,
+  onOpenApiStudio,
 }: ChatWorkspaceProps) {
   const isMobileSurface = activeSurface === 'mobile';
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [ragPanelOpen, setRagPanelOpen] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!showRagButtonInChat) {
+      setRagPanelOpen(false);
+    }
+  }, [showRagButtonInChat]);
 
   const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
   const pendingQueueCount = queuedQuestions.filter(
     (q) => q.status === 'pendente' || q.status === 'erro'
+  ).length;
+  const activeRagScope: 'padrao' | 'chatbot' =
+    structuredMode === 'padrao' ? 'padrao' : 'chatbot';
+  const activeRagAgentsForMode = ragAgents.filter(
+    (a) =>
+      a.enabled &&
+      (a.targetScope === 'ambos' || a.targetScope === activeRagScope)
   ).length;
   const lastActiveMessage = messages[messages.length - 1];
   const hasUnansweredLastQuestion = Boolean(
@@ -536,6 +633,28 @@ export function ChatWorkspace({
           </div>
 
           <div className="flex items-center gap-2 text-[11px] shrink-0">
+            {showRagButtonInChat && (
+              <button
+                type="button"
+                onClick={() => setRagPanelOpen((prev) => !prev)}
+                aria-expanded={ragPanelOpen}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors ${
+                  isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
+                } ${
+                  ragPanelOpen
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : ragEnabled
+                    ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {isMobileSurface ? 'RAG' : 'Agentes RAG'} ({ragEnabled ? activeRagAgentsForMode : 0})
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setManagerOpen((prev) => !prev)}
@@ -579,6 +698,31 @@ export function ChatWorkspace({
         }`}
       >
         <div className="mx-auto max-w-3xl">
+          {showRagButtonInChat && ragPanelOpen && (
+            <RagAgentsApiPanel
+              variant="embedded"
+              activeSurface={activeSurface}
+              structuredMode={structuredMode}
+              ragEnabled={ragEnabled}
+              ragUseEmbeddings={ragUseEmbeddings}
+              ragAgents={ragAgents}
+              ragDocuments={ragDocuments}
+              contacts={contacts}
+              sectorRecords={sectorRecords}
+              atlasNodes={atlasNodes}
+              communicationMessages={communicationMessages}
+              onToggleRagEnabled={onToggleRagEnabled}
+              onToggleUseEmbeddings={onToggleUseEmbeddings}
+              onSaveAgent={onSaveRagAgent}
+              onDeleteAgent={onDeleteRagAgent}
+              onSaveDocument={onSaveRagDocument}
+              onDeleteDocument={onDeleteRagDocument}
+              showRagButtonInChat={showRagButtonInChat}
+              onToggleShowRagButton={onToggleShowRagButton}
+              onOpenApiStudio={onOpenApiStudio}
+              onClose={() => setRagPanelOpen(false)}
+            />
+          )}
           {managerOpen && (
             <ConversationManagerPanel
               conversations={conversations}
@@ -756,14 +900,28 @@ export function ChatWorkspace({
                         />
                       )}
 
+                      {!isUser && !msg.error && msg.ragCitations && msg.ragCitations.length > 0 && (
+                        <RagCitationsDisclosure citations={msg.ragCitations} />
+                      )}
+
                       {!isUser && !msg.error && msg.steps && msg.steps.length > 0 && (
                         <StepDisclosure steps={msg.steps} />
                       )}
 
                       {!isUser && !msg.error && (
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs text-slate-400">
-                          <div className="flex items-center gap-2 tabular-nums">
+                          <div className="flex flex-wrap items-center gap-2 tabular-nums">
                             <span>gemini-4-hydrogen</span>
+                            {msg.thinkingLevel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {msg.thinkingLevel === 'low'
+                                    ? 'Raciocínio Baixo'
+                                    : 'Raciocínio Médio'}
+                                </span>
+                              </>
+                            )}
                             {msg.usage?.total_tokens != null && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -989,16 +1147,37 @@ export function ChatWorkspace({
                   <span>{isMobileSurface ? 'URL' : 'Contexto URL'}</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePersona((prev) => ({
+                      ...prev,
+                      analyticalBaseEnabled: !(prev.analyticalBaseEnabled !== false),
+                    }))
+                  }
+                  title="Injeta indicadores agregados e tabelas da Base Analítica de Dados nas respostas da Gemini"
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    isMobileSurface ? 'min-h-[38px]' : 'min-h-[36px]'
+                  } ${
+                    persona.analyticalBaseEnabled !== false
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                      : 'text-slate-600 hover:bg-slate-200/60 border border-transparent'
+                  }`}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isMobileSurface ? 'Analítica' : 'Base Analítica'}</span>
+                </button>
+
                 <label htmlFor="thinking-select" className="sr-only">
-                  Nível de raciocínio
+                  Nível de raciocínio Gemini (Baixo a Médio)
                 </label>
                 <select
                   id="thinking-select"
-                  value={persona.thinkingLevel}
+                  value={persona.thinkingLevel === 'low' ? 'low' : 'medium'}
                   onChange={(e) =>
                     onUpdatePersona((prev) => ({
                       ...prev,
-                      thinkingLevel: e.target.value as ThinkingLevelOption,
+                      thinkingLevel: (e.target.value === 'low' ? 'low' : 'medium') as ThinkingLevelOption,
                     }))
                   }
                   className={`rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none shrink-0 ${

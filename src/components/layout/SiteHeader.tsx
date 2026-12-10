@@ -42,6 +42,7 @@ const PRIMARY_SITE_TABS: Array<{ id: WorkspaceTab; label: string }> = [
 ];
 
 const SECONDARY_SITE_TABS: Array<{ id: WorkspaceTab; label: string }> = [
+  { id: 'api_rag', label: 'API & Agentes RAG' },
   { id: 'activities', label: 'Atividades' },
   { id: 'civic_culture', label: 'Órgãos & Cultura' },
   { id: 'persona', label: 'Persona' },
