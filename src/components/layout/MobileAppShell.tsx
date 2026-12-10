@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronLeft,
   Code2,
-  Compass,
   FileText,
   Globe,
   Landmark,
@@ -317,7 +316,6 @@ export function MobileAppShell({
                 {(
                   [
                     { id: 'communicate', label: 'Comunicar por Área & WhatsApp', icon: MessageCircle },
-                    { id: 'atlas', label: 'IAI Atlas · Rede Google Maps', icon: Compass },
                     { id: 'business', label: 'Empresas e Rede Setorial', icon: Briefcase },
                     { id: 'activities', label: 'Atividades Inclusivas e Voz', icon: Accessibility },
                     { id: 'civic_culture', label: 'Órgãos Públicos e Cultura', icon: Landmark },

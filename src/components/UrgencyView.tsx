@@ -8,7 +8,6 @@ import {
   Phone,
   Plus,
   RotateCcw,
-  Scale,
   Search,
   Siren,
   Trash2,
@@ -35,7 +34,6 @@ interface UrgencyViewProps {
   onDeleteItem: (id: string) => void;
   onOpenUrgencyOnMap: (item: UrgentItem) => void;
   onAskInChat: (prompt: string) => void;
-  onOpenStructuredHealthSecurity?: () => void;
 }
 
 const PRIORITY_LABEL: Record<UrgentPriority, string> = {
@@ -60,7 +58,6 @@ export function UrgencyView({
   onDeleteItem,
   onOpenUrgencyOnMap,
   onAskInChat,
-  onOpenStructuredHealthSecurity,
 }: UrgencyViewProps) {
   const [statusFilter, setStatusFilter] = useState<'em_aberto' | 'em_atendimento' | 'resolvido' | 'todos'>(
     'em_aberto'
@@ -121,16 +118,6 @@ export function UrgencyView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onOpenStructuredHealthSecurity && (
-              <button
-                type="button"
-                onClick={onOpenStructuredHealthSecurity}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
-              >
-                <Scale className="h-4 w-4" aria-hidden="true" />
-                <span>Modo Saúde & Segurança (TJE)</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() =>

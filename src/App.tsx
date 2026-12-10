@@ -809,7 +809,7 @@ export default function App() {
 
   useEffect(() => {
     if (structuredMode === 'emergencia_tje' && !activeTjeAuth) {
-      setStructuredMode('saude_seguranca');
+      setStructuredMode('padrao');
     }
   }, [structuredMode, activeTjeAuth]);
 
@@ -2790,10 +2790,6 @@ export default function App() {
                   }
                 }}
                 onAskInChat={(prompt) => handleLaunchBusinessChatbot(prompt, false)}
-                onOpenStructuredHealthSecurity={() => {
-                  setStructuredMode(activeTjeAuth ? 'emergencia_tje' : 'saude_seguranca');
-                  setActiveTab('chat');
-                }}
               />
             )}
             {activeTab === 'persona' && (

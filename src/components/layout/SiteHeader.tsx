@@ -33,7 +33,6 @@ interface SiteHeaderProps {
 
 const PRIMARY_SITE_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'chat', label: 'Conversa' },
-  { id: 'atlas', label: 'IAI Atlas' },
   { id: 'communicate', label: 'Comunicar' },
   { id: 'network', label: 'Rede' },
   { id: 'gps', label: 'Mapa GPS' },

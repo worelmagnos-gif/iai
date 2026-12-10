@@ -34,6 +34,7 @@ import {
   Landmark,
   Layers,
   Map as MapIcon,
+  MapPin,
   MessageCircle,
   MessageSquare,
   Navigation,
@@ -78,6 +79,39 @@ import { buildWhatsappUrl, extractWhatsappFromText } from '../utils/whatsapp';
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 const ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 const DEFAULT_ANCHOR: google.maps.LatLngLiteral = { lat: -23.55052, lng: -46.633308 };
+const SRT_SALOMAO_STORAGE_KEY = 'iai_magnos_srtsalomao_gps_v1';
+
+interface SrtSalomaoAllocationState {
+  followGps: boolean;
+  pinnedCoords: google.maps.LatLngLiteral | null;
+  visible: boolean;
+}
+
+function loadSrtSalomaoAllocation(): SrtSalomaoAllocationState {
+  try {
+    if (typeof window === 'undefined') {
+      return { followGps: true, pinnedCoords: null, visible: true };
+    }
+    const raw = window.localStorage.getItem(SRT_SALOMAO_STORAGE_KEY);
+    if (!raw) {
+      return { followGps: true, pinnedCoords: null, visible: true };
+    }
+    const parsed = JSON.parse(raw) as Partial<SrtSalomaoAllocationState>;
+    const validCoords =
+      parsed.pinnedCoords &&
+      typeof parsed.pinnedCoords.lat === 'number' &&
+      typeof parsed.pinnedCoords.lng === 'number'
+        ? { lat: parsed.pinnedCoords.lat, lng: parsed.pinnedCoords.lng }
+        : null;
+    return {
+      followGps: typeof parsed.followGps === 'boolean' ? parsed.followGps : true,
+      pinnedCoords: validCoords,
+      visible: typeof parsed.visible === 'boolean' ? parsed.visible : true,
+    };
+  } catch {
+    return { followGps: true, pinnedCoords: null, visible: true };
+  }
+}
 
 type MapBaseType = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
 type TravelModeOption = 'DRIVING' | 'WALKING' | 'BICYCLING' | 'TRANSIT' | 'TWO_WHEELER';
@@ -787,6 +821,10 @@ function RegionalGpsInner({
   const [showUrgencyLayer, setShowUrgencyLayer] = useState(true);
   const [showAtlasLayer, setShowAtlasLayer] = useState(true);
   const [showCurrentLocationInfo, setShowCurrentLocationInfo] = useState(false);
+  const [srtSalomaoState, setSrtSalomaoState] = useState<SrtSalomaoAllocationState>(() =>
+    loadSrtSalomaoAllocation()
+  );
+  const [showSrtSalomaoInfo, setShowSrtSalomaoInfo] = useState(false);
   const [markerElements, setMarkerElements] = useState<
     Record<string, google.maps.marker.AdvancedMarkerElement>
   >({});
@@ -849,6 +887,92 @@ function RegionalGpsInner({
     const targetPoint = currentGpsLatLng ?? anchor;
     return `https://www.google.com/maps/search/?api=1&query=${targetPoint.lat},${targetPoint.lng}`;
   }, [currentGpsLatLng, anchor]);
+
+  const activeGpsPoint = useMemo<google.maps.LatLngLiteral>(
+    () => currentGpsLatLng ?? anchor,
+    [currentGpsLatLng, anchor]
+  );
+
+  const srtSalomaoPosition = useMemo<google.maps.LatLngLiteral>(() => {
+    if (!srtSalomaoState.followGps && srtSalomaoState.pinnedCoords) {
+      return srtSalomaoState.pinnedCoords;
+    }
+    return activeGpsPoint;
+  }, [srtSalomaoState.followGps, srtSalomaoState.pinnedCoords, activeGpsPoint]);
+
+  const srtSalomaoIsAtActiveGps = useMemo(
+    () => haversineDistanceKm(srtSalomaoPosition, activeGpsPoint) <= 0.02,
+    [srtSalomaoPosition, activeGpsPoint]
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SRT_SALOMAO_STORAGE_KEY, JSON.stringify(srtSalomaoState));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [srtSalomaoState]);
+
+  const handleAllocateSrtSalomaoAtGps = useCallback(() => {
+    const target = currentGpsLatLng ?? anchor;
+    setSrtSalomaoState({
+      followGps: true,
+      pinnedCoords: target,
+      visible: true,
+    });
+    setSelectedPlace(null);
+    setSelectedNetworkPost(null);
+    setSelectedSectorRecord(null);
+    setSelectedUrgentPin(null);
+    setSelectedAtlasNode(null);
+    setShowCurrentLocationInfo(false);
+    setShowSrtSalomaoInfo(true);
+    if (!currentGpsLatLng && !isLocating) {
+      if (onLocateMyRegion) {
+        onLocateMyRegion();
+      } else {
+        onRequestLocation();
+      }
+    }
+    if (isMobileSurface && mobileViewMode === 'controls') {
+      setMobileViewMode('split');
+    }
+    if (map) {
+      map.panTo(target);
+      if ((map.getZoom() ?? 11) < 15) {
+        map.setZoom(15);
+      }
+    }
+  }, [
+    currentGpsLatLng,
+    anchor,
+    isLocating,
+    onLocateMyRegion,
+    onRequestLocation,
+    isMobileSurface,
+    mobileViewMode,
+    map,
+  ]);
+
+  const handleFocusSrtSalomao = useCallback(() => {
+    setSrtSalomaoState((prev) => (prev.visible ? prev : { ...prev, visible: true }));
+    setSelectedPlace(null);
+    setSelectedNetworkPost(null);
+    setSelectedSectorRecord(null);
+    setSelectedUrgentPin(null);
+    setSelectedAtlasNode(null);
+    setShowCurrentLocationInfo(false);
+    setShowSrtSalomaoInfo(true);
+    if (isMobileSurface && mobileViewMode === 'controls') {
+      setMobileViewMode('split');
+    }
+    if (map) {
+      map.panTo(srtSalomaoPosition);
+      if ((map.getZoom() ?? 11) < 15) {
+        map.setZoom(15);
+      }
+    }
+  }, [isMobileSurface, mobileViewMode, map, srtSalomaoPosition]);
 
   const [demandClockMs, setDemandClockMs] = useState(() => Date.now());
 
@@ -1916,6 +2040,80 @@ function RegionalGpsInner({
             <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </a>
 
+          {/* Alocação de SRTSalomão no ponto onde está localizado o GPS */}
+          <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2.5 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <MapPin className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+                  <span className="truncate">SRTSalomão · GPS</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-700 tabular-nums">
+                  {srtSalomaoPosition.lat.toFixed(5)}, {srtSalomaoPosition.lng.toFixed(5)}
+                </p>
+                <p className="text-[11px] font-medium text-amber-900">
+                  {srtSalomaoState.followGps
+                    ? currentGpsLatLng
+                      ? 'Alocado automaticamente no GPS atual'
+                      : 'Alocado no ponto GPS da âncora'
+                    : 'Fixado manualmente no mapa'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setSrtSalomaoState((prev) => ({
+                    ...prev,
+                    visible: !prev.visible,
+                  }))
+                }
+                className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-amber-100/60"
+              >
+                {srtSalomaoState.visible ? 'Visível' : 'Oculto'}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={handleFocusSrtSalomao}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <Eye className="h-3 w-3 text-amber-700" aria-hidden="true" />
+                <span>Focar SRTSalomão</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAllocateSrtSalomaoAtGps}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+              >
+                <Crosshair className="h-3 w-3" aria-hidden="true" />
+                <span>Alocar no GPS Atual</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSrtSalomaoState((prev) =>
+                    prev.followGps
+                      ? {
+                          followGps: false,
+                          pinnedCoords: srtSalomaoPosition,
+                          visible: true,
+                        }
+                      : {
+                          followGps: true,
+                          pinnedCoords: activeGpsPoint,
+                          visible: true,
+                        }
+                  )
+                }
+                className="inline-flex min-h-[30px] items-center gap-1 rounded border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 hover:bg-amber-100/60"
+              >
+                <span>{srtSalomaoState.followGps ? 'Fixar Ponto' : 'Seguir GPS'}</span>
+              </button>
+            </div>
+          </div>
+
           {onOpenNetworkLaunch && (
             <button
               type="button"
@@ -2016,29 +2214,6 @@ function RegionalGpsInner({
                   className="inline-flex min-h-[30px] items-center rounded border border-slate-200 bg-white px-2 font-medium text-red-700 hover:bg-red-50"
                 >
                   Abrir Aba Urgência
-                </button>
-              )}
-
-              {(onOpenAtlasWorkspace || onAskAtlas) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenAtlasWorkspace) {
-                      onOpenAtlasWorkspace();
-                    } else if (onAskAtlas) {
-                      onAskAtlas(
-                        `Consulte a Rede IAI Atlas no Google Maps ao redor de (${anchor.lat.toFixed(
-                          5
-                        )}, ${anchor.lng.toFixed(5)})${
-                          referenceRegion.trim() ? ` (${referenceRegion.trim()})` : ''
-                        }.`
-                      );
-                    }
-                  }}
-                  className="inline-flex min-h-[30px] items-center gap-1 rounded border border-indigo-200 bg-white px-2 font-semibold text-indigo-800 hover:bg-indigo-50"
-                >
-                  <Compass className="h-3 w-3" aria-hidden="true" />
-                  <span>IAI Atlas</span>
                 </button>
               )}
             </div>
@@ -2569,6 +2744,7 @@ function RegionalGpsInner({
                   type="button"
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedPlace(place);
                     if (isMobileSurface && mobileViewMode === 'controls') {
                       setMobileViewMode('split');
@@ -2918,6 +3094,7 @@ function RegionalGpsInner({
                 setSelectedSectorRecord(null);
                 setSelectedUrgentPin(null);
                 setSelectedAtlasNode(null);
+                setShowSrtSalomaoInfo(false);
                 setShowCurrentLocationInfo(true);
               }}
               onDragEnd={(ev) => {
@@ -2948,6 +3125,7 @@ function RegionalGpsInner({
                   setSelectedSectorRecord(null);
                   setSelectedUrgentPin(null);
                   setSelectedAtlasNode(null);
+                  setShowSrtSalomaoInfo(false);
                   setShowCurrentLocationInfo(true);
                 }}
                 title="Sua localização atual em tempo real"
@@ -2962,6 +3140,56 @@ function RegionalGpsInner({
               </AdvancedMarker>
             )}
 
+            {/* Marcador dedicado de SRTSalomão alocado no ponto do GPS */}
+            {srtSalomaoState.visible && (
+              <AdvancedMarker
+                ref={registerMarkerRef('srt-salomao')}
+                position={srtSalomaoPosition}
+                zIndex={1200}
+                draggable={true}
+                onClick={() => {
+                  setSelectedPlace(null);
+                  setSelectedNetworkPost(null);
+                  setSelectedSectorRecord(null);
+                  setSelectedUrgentPin(null);
+                  setSelectedAtlasNode(null);
+                  setShowCurrentLocationInfo(false);
+                  setShowSrtSalomaoInfo(true);
+                }}
+                onDragEnd={(ev) => {
+                  if (!ev.latLng) return;
+                  const next = { lat: ev.latLng.lat(), lng: ev.latLng.lng() };
+                  setSrtSalomaoState({
+                    followGps: false,
+                    pinnedCoords: next,
+                    visible: true,
+                  });
+                  setShowCurrentLocationInfo(false);
+                  setShowSrtSalomaoInfo(true);
+                }}
+                title={`SRTSalomão — ${
+                  srtSalomaoIsAtActiveGps
+                    ? 'Alocado no ponto do GPS'
+                    : 'Ponto fixado no mapa'
+                } (${srtSalomaoPosition.lat.toFixed(5)}, ${srtSalomaoPosition.lng.toFixed(5)})`}
+              >
+                <div className="flex flex-col items-center cursor-pointer select-none">
+                  <div className="flex items-center gap-1 rounded-md border border-slate-950 bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-950 shadow-md whitespace-nowrap">
+                    <MapPin className="h-3 w-3 shrink-0 text-slate-950" aria-hidden="true" />
+                    <span>SRTSalomão</span>
+                  </div>
+                  <div
+                    className={`w-0.5 bg-slate-950 ${
+                      srtSalomaoIsAtActiveGps ? 'h-10' : 'h-2.5'
+                    }`}
+                  />
+                  {!srtSalomaoIsAtActiveGps && (
+                    <div className="h-2.5 w-2.5 rounded-full border-2 border-white bg-amber-500 shadow-xs" />
+                  )}
+                </div>
+              </AdvancedMarker>
+            )}
+
             {/* Marcadores dos Locais Encontrados no Raio */}
             {places.map((place, index) => {
               const isSelected = selectedPlace?.id === place.id;
@@ -2973,6 +3201,7 @@ function RegionalGpsInner({
                   title={`${place.name} (${place.distanceKm.toFixed(1)} km)`}
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedNetworkPost(null);
                     setSelectedSectorRecord(null);
                     setSelectedUrgentPin(null);
@@ -3004,6 +3233,7 @@ function RegionalGpsInner({
                   title={`${post.title} — ${isGroup ? 'Grupo Empresarial' : 'Pessoa Próxima'} (${post.distanceKm.toFixed(1)} km)`}
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedPlace(null);
                     setSelectedSectorRecord(null);
                     setSelectedUrgentPin(null);
@@ -3034,6 +3264,7 @@ function RegionalGpsInner({
                   title={`${rec.entityName} (${rec.ramo} · ${rec.setor})`}
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedPlace(null);
                     setSelectedNetworkPost(null);
                     setSelectedUrgentPin(null);
@@ -3064,6 +3295,7 @@ function RegionalGpsInner({
                   title={`URGÊNCIA (${item.kind}): ${item.title}`}
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedPlace(null);
                     setSelectedNetworkPost(null);
                     setSelectedSectorRecord(null);
@@ -3094,6 +3326,7 @@ function RegionalGpsInner({
                   title={`IAI Atlas: ${node.title} (${node.accessCategory})`}
                   onClick={() => {
                     setShowCurrentLocationInfo(false);
+                    setShowSrtSalomaoInfo(false);
                     setSelectedPlace(null);
                     setSelectedNetworkPost(null);
                     setSelectedSectorRecord(null);
@@ -3639,6 +3872,11 @@ function RegionalGpsInner({
                         {(currentGpsLatLng ?? anchor).lat.toFixed(5)},{' '}
                         {(currentGpsLatLng ?? anchor).lng.toFixed(5)}
                       </div>
+                      <div className="mt-1 text-[11px] font-medium text-amber-800">
+                        {srtSalomaoIsAtActiveGps
+                          ? 'SRTSalomão alocado neste ponto GPS.'
+                          : 'SRTSalomão está fixado em outro ponto do mapa.'}
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       <a
@@ -3650,6 +3888,15 @@ function RegionalGpsInner({
                         <span>Abrir no Google Maps</span>
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
+                      {!srtSalomaoIsAtActiveGps && (
+                        <button
+                          type="button"
+                          onClick={handleAllocateSrtSalomaoAtGps}
+                          className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                        >
+                          Alocar SRTSalomão aqui
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -3659,6 +3906,95 @@ function RegionalGpsInner({
                         className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
                       >
                         Street View
+                      </button>
+                    </div>
+                  </div>
+                </InfoWindow>
+              )}
+
+            {srtSalomaoState.visible &&
+              showSrtSalomaoInfo &&
+              markerElements['srt-salomao'] && (
+                <InfoWindow
+                  anchor={markerElements['srt-salomao']}
+                  onCloseClick={() => setShowSrtSalomaoInfo(false)}
+                  maxWidth={290}
+                >
+                  <div className="space-y-2 p-0.5 text-slate-900">
+                    <div>
+                      <div className="text-[11px] font-bold text-amber-800">
+                        {srtSalomaoState.followGps
+                          ? 'Alocado no ponto do GPS'
+                          : 'Ponto fixado no mapa'}
+                      </div>
+                      <div className="text-xs font-bold text-slate-900 mt-0.5">
+                        SRTSalomão
+                      </div>
+                      {(detectedRegionLabel || referenceRegion.trim()) && (
+                        <div className="mt-0.5 text-[11px] font-medium text-blue-800">
+                          {detectedRegionLabel || referenceRegion.trim()}
+                        </div>
+                      )}
+                      <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                        {srtSalomaoPosition.lat.toFixed(5)},{' '}
+                        {srtSalomaoPosition.lng.toFixed(5)}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleAllocateSrtSalomaoAtGps}
+                        className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                      >
+                        Atualizar com GPS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleComputeRoute({
+                            name: 'SRTSalomão',
+                            location: srtSalomaoPosition,
+                          })
+                        }
+                        className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                      >
+                        Traçar Rota
+                      </button>
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${srtSalomaoPosition.lat},${srtSalomaoPosition.lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:underline"
+                      >
+                        <span>Maps</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStreetViewTarget(srtSalomaoPosition);
+                          setShowSrtSalomaoInfo(false);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        Street View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskInChat(
+                            `Analise a alocação de SRTSalomão nas coordenadas GPS ${srtSalomaoPosition.lat.toFixed(
+                              5
+                            )}, ${srtSalomaoPosition.lng.toFixed(5)}${
+                              detectedRegionLabel || referenceRegion.trim()
+                                ? ` (${detectedRegionLabel || referenceRegion.trim()})`
+                                : ''
+                            } e informe referências e acessos próximos no raio de ${radiusKm} km.`
+                          )
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        IAI
                       </button>
                     </div>
                   </div>

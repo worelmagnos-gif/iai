@@ -12,19 +12,16 @@ import {
   Globe,
   Link2,
   MapPin,
-  MessagesSquare,
   Play,
   RotateCcw,
   Scale,
   Send,
   ShieldAlert,
   Siren,
-  Stethoscope,
   Terminal,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AtlasMapsNetworkPanel } from './AtlasMapsNetworkPanel';
-import { ConversationManagerPanel } from './ConversationManagerPanel';
 import { RagAgentsApiPanel } from './RagAgentsApiPanel';
 import {
   StructuredHealthSecurityPanel,
@@ -478,7 +475,6 @@ export function ChatWorkspace({
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
   const [ragPanelOpen, setRagPanelOpen] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -490,9 +486,6 @@ export function ChatWorkspace({
   }, [showRagButtonInChat]);
 
   const activeRegionText = (detectedRegionLabel || persona.referenceRegion).trim();
-  const pendingQueueCount = queuedQuestions.filter(
-    (q) => q.status === 'pendente' || q.status === 'erro'
-  ).length;
   const activeRagScope: 'padrao' | 'chatbot' =
     structuredMode === 'padrao' ? 'padrao' : 'chatbot';
   const activeRagAgentsForMode = ragAgents.filter(
@@ -529,7 +522,7 @@ export function ChatWorkspace({
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
-      {/* Barra de Articulação Saúde & Segurança + Autorização TJE */}
+      {/* Barra de Modos do Chatbot + Autorização TJE */}
       <div
         className={`border-b border-slate-200 bg-white ${
           isMobileSurface ? 'px-3 py-2' : 'px-4 py-2 sm:px-8'
@@ -557,49 +550,6 @@ export function ChatWorkspace({
               }`}
             >
               {isMobileSurface ? 'Padrão' : 'Conversa Padrão'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onChangeStructuredMode('atlas_maps');
-                if (!persona.tools.googleMaps) {
-                  onUpdatePersona((prev) => ({
-                    ...prev,
-                    tools: {
-                      googleMaps: true,
-                      codeExecution: false,
-                      googleSearch: false,
-                      urlContext: false,
-                    },
-                  }));
-                }
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
-              } ${
-                structuredMode === 'atlas_maps'
-                  ? 'border-indigo-700 bg-indigo-700 text-white'
-                  : 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100'
-              }`}
-            >
-              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isMobileSurface ? 'IAI Atlas' : 'IAI Atlas (Maps)'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeStructuredMode('saude_seguranca')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
-              } ${
-                structuredMode === 'saude_seguranca'
-                  ? 'border-blue-700 bg-blue-700 text-white'
-                  : 'border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100'
-              }`}
-            >
-              <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isMobileSurface ? 'Saúde & Seg. (SBAR)' : 'Saúde & Segurança (SBAR)'}</span>
             </button>
 
             <button
@@ -654,25 +604,6 @@ export function ChatWorkspace({
                 </span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setManagerOpen((prev) => !prev)}
-              aria-expanded={managerOpen}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors ${
-                isMobileSurface ? 'min-h-[38px]' : 'min-h-[32px]'
-              } ${
-                managerOpen
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
-                {isMobileSurface ? 'Gerir' : 'Gerir Conversas'} ({conversations.length})
-                {pendingQueueCount > 0 ? ` · ${pendingQueueCount}` : ''}
-              </span>
-            </button>
             {activeTjeAuth && !isMobileSurface && (
               <span className="hidden sm:inline text-slate-600 tabular-nums">
                 {activeTjeAuth.tribunalCode} · {activeTjeAuth.processOrActNumber}
@@ -721,33 +652,6 @@ export function ChatWorkspace({
               onToggleShowRagButton={onToggleShowRagButton}
               onOpenApiStudio={onOpenApiStudio}
               onClose={() => setRagPanelOpen(false)}
-            />
-          )}
-          {managerOpen && (
-            <ConversationManagerPanel
-              conversations={conversations}
-              activeConversationId={activeConversationId}
-              queuedQuestions={queuedQuestions}
-              communicationMessages={communicationMessages}
-              isLoading={isLoading}
-              isProcessingQueue={isProcessingQueue}
-              activeSurface={activeSurface}
-              onClose={() => setManagerOpen(false)}
-              onSelectConversation={(id) => onSelectConversation(id)}
-              onCreateConversation={onCreateConversation}
-              onRenameConversation={onRenameConversation}
-              onDeleteConversation={onDeleteConversation}
-              onAnswerPendingInConversation={(convId) => {
-                onAnswerPendingInConversation(convId);
-                setManagerOpen(false);
-              }}
-              onAddQueuedQuestions={onAddQueuedQuestions}
-              onUpdateQueuedQuestion={onUpdateQueuedQuestion}
-              onRemoveQueuedQuestion={onRemoveQueuedQuestion}
-              onClearAnsweredQuestions={onClearAnsweredQuestions}
-              onRunSingleQueuedQuestion={onRunSingleQueuedQuestion}
-              onRunAllPendingQuestions={onRunAllPendingQuestions}
-              onAskAiAboutCommMessage={onAskAiAboutCommMessage}
             />
           )}
           {structuredMode === 'atlas_maps' && onPublishAtlasNode && onFocusAtlasNodeOnMap && (
